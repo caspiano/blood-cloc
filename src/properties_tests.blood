@@ -1,0 +1,265 @@
+namespace bcloc
+
+// Count physical lines independently of either scanner. CRLF is one break.
+priv fn physical_lines(s: str, lf_only: bool) -> u64 {
+    let lines: u64 = 0
+    let previous: u8 = 0
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c == 10 || (!lf_only && c == 13 && (i+1 == s.len() || s.byte(i+1) != 10)) { lines += 1 }
+        previous = c
+    }
+    if !s.is_empty() && previous != 10 && (lf_only || previous != 13) { lines += 1 }
+    lines
+}
+
+@tag("property")
+test "fast and stateful scanners partition the same physical lines" (seed: u64, mut t: std.Tape) {
+    let languages = ["Python", "C", "Rust", "JavaScript", "Ruby", "APL"]
+    let lang = languages[t.pick(6)]
+    let rules = syntax(lang)
+    if t.pick(2) == 1 { conventional(lang, mut rules) }
+    let tokens = ["x", " ", "\n", "\n\n", "#", "/", "*", "//", "/*", "*/", "é", "⍝", "\t", "\\", "'", "\"", "\"\"\"", "`", "\r", "\r\n"]
+    let s = std.text.repeat(" ", t.uint_span(48, 80))
+    for _ in 0..t.uint_span(1, 40) { s.push(tokens[t.pick(20)]) }
+    let fast = fast_counts(s, rules)
+    let trace = Trace { mode: .Lines }
+    let slow = stateful(s, rules, mut trace)
+    assert trace.kinds.len() == physical_lines(s, rules.lf_only)
+    assert slow.blank + slow.comment + slow.code == trace.kinds.len()
+    assert fast.code == slow.code
+    assert fast.comment == slow.comment
+    assert fast.blank == slow.blank
+}
+
+priv fn random_lines(mut t: std.Tape) -> Vec<str> {
+    let lines: Vec<str> = []
+    let alphabet = ["a", "b", "c", "é"]
+    for _ in 0..t.uint_span(0, 16) { lines.push(alphabet[t.pick(4)].clone()) }
+    lines
+}
+
+priv fn unlimited_changes(a: Vec<str>, b: Vec<str>) -> [u64; 4] {
+    provide { std.sys.Clock.Fixed } {
+        changes(a, b, TimeLimit {}) catch { Expired {} => { assert false; [0, 0, 0, 0] } }
+    }
+}
+
+@tag("property")
+test "diff conserves both inputs and reversing preserves matches" (seed: u64, mut t: std.Tape) {
+    let a = random_lines(mut t)
+    let b = random_lines(mut t)
+    let d = unlimited_changes(a, b)
+    assert d[0] + d[1] + d[3] == a.len()
+    assert d[0] + d[1] + d[2] == b.len()
+    assert d[0] == unlimited_changes(b, a)[0]
+    assert unlimited_changes(a, a)[0] == a.len()
+}
+
+@tag("property")
+test "pairing an edit conserves both sides across the u64 range" (seed: u64, mut t: std.Tape) {
+    let removed = t.uint_span(0, std.u64.MAX)
+    let added = t.uint_span(0, std.u64.MAX)
+    let d: [u64; 4] = [0, 0, 0, 0]
+    gap(mut d, removed, added)
+    assert d[0] == 0
+    assert d[1] + d[2] == added
+    assert d[1] + d[3] == removed
+    assert d[2] == 0 || d[3] == 0
+}
+
+// Enumerate every word of length 0..4 over two symbols. The leading bit
+// is a sentinel, so words beginning with zero are distinct.
+priv fn binary_word(id: u64) -> Vec<str> {
+    let word: Vec<str> = []
+    let bits = id
+    while bits > 1 {
+        word.push(if (bits & 1) == 0 { "a" } else { "b" })
+        bits >>= 1
+    }
+    word
+}
+
+// Independent oracle: try each subsequence of a, looking for its letters
+// in order in b. This uses no alignment table or trimming.
+priv fn longest_subsequence(a: Vec<str>, b: Vec<str>) -> u64 {
+    let best: u64 = 0
+    for mask in 1..(1u64 << a.len()) {
+        let pos: u64 = 0
+        let matched: u64 = 0
+        for i in 0..a.len() {
+            if (mask & (1u64 << i)) == 0 { continue }
+            while pos < b.len() && b[pos] != a[i] { pos += 1 }
+            if pos == b.len() { break }
+            pos += 1
+            matched += 1
+        }
+        if matched > best { best = matched }
+    }
+    best
+}
+
+test "diff is optimal on all 961 pairs of binary words through length four" {
+    for i in 1..32 {
+        let a = binary_word(i)
+        for j in 1..32 {
+            let b = binary_word(j)
+            let d = unlimited_changes(a, b)
+            assert d[0] == longest_subsequence(a, b)
+            assert d[0] + d[1] + d[3] == a.len()
+            assert d[0] + d[1] + d[2] == b.len()
+        }
+    }
+}
+
+test "Python delimiter filtering is independent of file length and alignment" {
+    let rules = syntax("Python")
+    conventional("Python", mut rules)
+    for width in 0..80 {
+        for marker in ["/*", "*/"] {
+            let text = std.text.repeat(" ", width)
+            text.push("x = '$marker'\nprint(x)\n")
+            let n = fast_counts(text, rules)
+            assert n.comment == 1
+            assert n.code == 1
+        }
+    }
+}
+
+test "cloc uses LF records and syntax mode accepts bare CR" {
+    for lang in ["Python", "C", "JavaScript"] {
+        let rules = syntax(lang)
+        let text = "a\rb\r\nc\rd\r"
+        assert fast_counts(text, rules).code == 4
+        conventional(lang, mut rules)
+        assert fast_counts(text, rules).code == 2
+    }
+}
+
+@tag("property")
+test "diff labels reconstruct direct counts through language filters" (seed: u64, mut t: std.Tape) {
+    let paths = ["a.py", "a.c", "a.js", "a.lhs", "a.lua", "a.html", "a.vue", "a.cmake",
+                 "a.php", "a.rb", "a.cob", "a.ipynb", "a.pl", "a.cs", "a.sh", "a.hs"]
+    let path = paths[t.pick(paths.len())]
+    let opts = Options {
+        languages: LanguageOptions { aware: t.pick(2) == 1, strip_strings: t.pick(2) == 1,
+            doc_code: t.pick(2) == 1 }, unique: t.pick(2) == 1,
+    }
+    let lines = ["x", " ", "# note", "//", "/*", "*/", "--[[", "]]", "\"/*\"", "=cut", "12345é", "é",
+                 "> code", "{}", "#!/bin/sh", "<script>", "</script>", "<style>", "</style>", "\"\"\""]
+    let endings = ["\n", "\r\n", "\r"]
+    let text = ""
+    for _ in 0..t.uint_span(1, 15) {
+        text.push(lines[t.pick(lines.len())])
+        text.push(endings[t.pick(endings.len())])
+    }
+    if t.pick(2) == 1 { text.push("end") }
+    let direct = analyse(path, std.bytes.of_str(text), opts)
+    opts.diff = true
+    let diff = analyse(path, std.bytes.of_str(text), opts)
+    assert direct.counts.files == 1
+    assert direct.trace.kinds.is_empty()
+    assert diff.trace.kinds.len() == physical_lines(text, !opts.languages.aware)
+    let split = provide { std.sys.Clock.Fixed } {
+        parts(diff, opts, TimeLimit {}) catch { Expired {} => { assert false; return } }
+    }
+    assert split.comments.len() == direct.counts.comment
+    assert split.code.len() == direct.counts.code
+    let tally = Counts {}
+    for kind in diff.trace.kinds {
+        match kind {
+            .Blank => tally.blank += 1,
+            .Comment => tally.comment += 1,
+            .Code => tally.code += 1,
+        }
+    }
+    assert tally.blank == direct.counts.blank
+    assert tally.comment == direct.counts.comment
+    assert tally.code == direct.counts.code
+    let embedded = Counts {}
+    for child in diff.trace.regions { add(mut embedded, child.counts) }
+    assert embedded.blank <= tally.blank
+    assert embedded.comment <= tally.comment
+    assert embedded.code <= tally.code
+}
+
+test "filters preserve LF records and UTF-8 boundaries" {
+    let opts = Options { diff: true }
+    let hs = analyse("a.hs", std.bytes.of_str("x\rend"), opts)
+    assert hs.trace.kinds.len() == 1
+    let cobol = analyse("a.cob", std.bytes.of_str("12345é\n123456  \n"), opts)
+    assert cobol.counts.code == 1
+    assert cobol.counts.blank == 1
+}
+
+@tag("property")
+test "UTF-8 and both UTF-16 byte orders recover the same source" (seed: u64, mut t: std.Tape) {
+    let tokens = ["a", "\n", "\r\n", "é", "你好", "🔥", "#", "/*", "*/", " ", "\t", "e\u{301}"]
+    let text = ""
+    for _ in 0..t.uint_span(1, 32) { text.push(tokens[t.pick(tokens.len())]) }
+    let utf8 = "\u{feff}$text"
+    assert decode(std.bytes.of_str(utf8), false, false) == text
+    let units = std.sys.utf8_to_utf16_nul(text)
+    let le = std.bytes.Bytes.new()
+    let be = std.bytes.Bytes.new()
+    le.push_u16_le(0xfeff)
+    be.push_u16_be(0xfeff)
+    for i in 0..(units.len()-1) {
+        le.push_u16_le(units[i])
+        be.push_u16_be(units[i])
+    }
+    let little = encode_text(utf8, "UTF-16LE", false) ?? []
+    let big = encode_text(text, "UTF-16", false) ?? []
+    assert little == std.bytes.Bytes.into_vec(move le)
+    assert big == std.bytes.Bytes.into_vec(move be)
+    assert decode(little, true, false) == text
+    assert decode(big, true, false) == text
+}
+
+@tag("native")
+test "timeouts discard whole counts and stop alignment between rows" {
+    provide { std.sys.Clock.Test } {
+        std.sys.Clock.Test.set_step(std.time.nanos(1))
+        let opts = Options { timeout: 1 }
+        let source = std.bytes.of_str("x = 1\n")
+        assert timed_analysis("a.py", source.clone(), opts).status == .TimedOut
+        opts.timeout = 0
+        assert timed_analysis("a.py", source, opts).counts.code == 1
+        let a: Vec<str> = ["a", "b", "a", "b"]
+        let b: Vec<str> = ["b", "a", "b", "a"]
+        let limit = TimeLimit { start: std.sys.Clock.now(), duration: 3 }
+        let expired = false
+        let _: [u64; 4] = changes(a, b, limit) catch {
+            Expired {} => { expired = true; [0, 0, 0, 0] },
+        }
+        assert expired
+    }
+}
+
+@tag("property")
+test "both table formats preserve file and line counts when summed" (seed: u64, mut t: std.Tape) {
+    let names = ["C", "C++", "Bourne Shell", "Visual Basic .NET", "R", "Écriture", "语言"]
+    let rows: Vec<Row> = []
+    let total = Counts {}
+    for i in 0..t.uint_span(1, names.len()) {
+        let counts = Counts { files: t.uint_span(1, 9999), code: t.uint_span(0, 99999999),
+            comment: t.uint_span(0, 99999999), blank: t.uint_span(0, 99999999) }
+        rows.push(Row { label: names[i].clone(), counts })
+        add(mut total, counts)
+    }
+    let fmt = Output { sum_one: t.pick(2) == 1 }
+    let classic = ""
+    table(mut classic, rows, total, fmt)
+    for report in [classic, modern(rows, total, fmt)] {
+        let parsed: Vec<Row> = []
+        let languages: Map<str, u64> = Map.new()
+        let remaining = std.u64.MAX
+        let sum = read_summary(report, mut parsed, mut languages, mut remaining)?
+        assert parsed.len() == rows.len()
+        for i in 0..rows.len() {
+            assert parsed[i].label == rows[i].label
+            assert parsed[i].counts == rows[i].counts
+        }
+        assert sum == total
+    }
+}
