@@ -1,0 +1,64 @@
+namespace bcloc
+
+priv struct Change {
+    name: str,
+    language: str = "",
+    counts: [Counts; 4] = [Counts {}, Counts {}, Counts {}, Counts {}],
+}
+
+priv struct Parts {
+    comments: Vec<str> = [],
+    code: Vec<str> = [],
+}
+
+priv fn diff_text(line: str, opts: DiffOptions) -> str {
+    let text = if opts.ignore_case { std.text.ascii_lower_str(line) } else { line.clone() }
+    if opts.ignore_space { text = text.replace(" ", "").replace("\t", "").replace("\r", "") }
+    text
+}
+
+// Classic cloc aligns source with its comment-free lines. A repeated line
+// can change that pairing when an inline comment disappears (cloc #463).
+priv fn classic_parts(file: SourceFile, opts: Options, limit: TimeLimit) -> Parts needs { std.sys.Clock } fails { Expired } {
+    let original: Vec<str> = []
+    let stripped = filtered_code(file)
+    let i: u64 = 0
+    for line in file.text.lines() {
+        if file.trace.kinds[i] != .Blank { original.push(line.clone()) }
+        i += 1
+    }
+    let matches: Vec<Match> = []
+    align(original.view_of(), stripped.view_of(), 0, 0, mut matches, limit)?
+    matches.push(Match { left: original.len(), right: stripped.len() })
+    let result = Parts {}
+    let left: u64 = 0
+    let right: u64 = 0
+    for pair in matches {
+        while left < pair.left && right < pair.right {
+            result.code.push(diff_text(original[left], opts.compare))
+            left += 1
+            right += 1
+        }
+        for j in left..pair.left { result.comments.push(diff_text(original[j], opts.compare)) }
+        for _ in right..pair.right { result.comments.push("") }
+        if pair.left < original.len() { result.code.push(diff_text(original[pair.left], opts.compare)) }
+        left = pair.left+1
+        right = pair.right+1
+    }
+    result
+}
+
+priv fn parts(file: SourceFile, opts: Options, limit: TimeLimit) -> Parts needs { std.sys.Clock } fails { Expired } {
+    if !file.trace.inline_code.is_empty() { return classic_parts(file, opts, limit)? }
+    let result = Parts {}
+    let i: u64 = 0
+    for line in file.text.lines() {
+        match file.trace.kinds[i] {
+            .Comment => result.comments.push(diff_text(line, opts.compare)),
+            .Code => result.code.push(diff_text(line, opts.compare)),
+            .Blank => (),
+        }
+        i += 1
+    }
+    result
+}

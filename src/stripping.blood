@@ -18,3 +18,36 @@ priv fn before_comment(mut inline: Inline, s: str, pos: u64) {
     inline.text.push(s[inline.start..pos])
     inline.edited = true
 }
+
+priv fn filtered_code(file: SourceFile) -> Vec<str> {
+    let out: Vec<str> = []
+    let i: u64 = 0
+    for line in file.text.lines() {
+        if file.trace.kinds[i] == .Code { out.push(file.trace.inline_code.get_cloned(i) ?? line.clone()) }
+        i += 1
+    }
+    out
+}
+
+priv fn write_stripped(file: SourceFile, strip: Strip, opts: Options) needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+    let name = if opts.original_dir { file.path.clone() } else { std.path.file_name(file.path) ?? file.path.clone() }
+    let lines = if strip.comments_only {
+        let split = parts(file, opts, TimeLimit {}) catch { Expired {} => fail invalid(file.path) }
+        split.comments
+    } else { filtered_code(file) }
+    if !strip.comments_only && opts.remove_inline {
+        let filters: Vec<Filter> = []
+        for spec in filter_specs(file.language, opts.languages) {
+            if !spec.starts_with("remove_inline ") { continue }
+            let matcher = pattern(spec[14..spec.len()]) catch { Usage { .. } => continue }
+            filters.push(Filter { pattern: matcher, whole: false })
+        }
+        if !filters.is_empty() {
+            for line in mut lines {
+                if !line.starts_with("#!") { line = apply_filters(line, filters) }
+            }
+        }
+    }
+    let text = "${std.text.join(lines, "\n")}\n"
+    write_output("$name.${strip.extension}", text, opts.fmt)?
+}

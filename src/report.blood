@@ -29,6 +29,12 @@ priv struct Output {
     file: str = "",
 }
 
+priv fn quote(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    std.json.push_str(mut out, s)
+    out.to_str() ?? ""
+}
+
 priv fn pad_label(mut out: str, name: str, width: u64, terminal: bool) {
     out.push(name)
     let length = if terminal { std.text.str_width(name) } else { name.len() }

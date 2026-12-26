@@ -1,0 +1,72 @@
+namespace bcloc
+
+priv fn scratch_dir(base: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let dir = std.r#test.TempDir.new_in(base, "bcloc")?
+    std.r#test.TempDir.keep(move dir)
+}
+
+priv fn save_member(dir: str, name: str, data: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path = dir.clone()
+    for part in name.split("/") {
+        if part == ".." { fail invalid(name) }
+        if !part.is_empty() && part != "." { path.push("/$part") }
+    }
+    let parent = std.path.parent(path) ?? dir.clone()
+    std.sys.Fs.make_dir_all(parent)?
+    std.sys.Fs.write_atomic(path, data)?
+}
+
+priv fn extract_into(path: str, dir: str, opts: Options, mut scan: Scan)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError } {
+    // The command comes from --extract-with. Pass even a quoted file name as data to sh.
+    let script = opts.extract.replace("'>FILE<'", ">FILE<").replace("\">FILE<\"", ">FILE<").replace(">FILE<", "\"$$1\"")
+    let cmd = std.sys.command("sh")
+    std.sys.arg(mut cmd, "-c")
+    std.sys.arg(mut cmd, script)
+    std.sys.arg(mut cmd, "bcloc")
+    std.sys.arg(mut cmd, std.sys.Fs.resolve(path)?)
+    std.sys.in_dir(mut cmd, dir)
+    cmd.timeout_ns = opts.timeout
+    let result = std.sys.Process.run_status(cmd)?
+    if result.status != .Code(0) { fail invalid("--extract-with: $path") }
+    scan.extracted = true
+    visit(dir.clone(), .Dir, opts.select.max_bytes, opts, mut scan)?
+    flush(mut scan, opts)?
+    scan.extracted = false
+}
+
+priv fn extract_archive(path: str, opts: Options, mut scan: Scan)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError } {
+    if !opts.scratch.is_empty() { return extract_into(path, scratch_dir(opts.scratch)?, opts, mut scan)? }
+    std.r#test.with_temp_dir("bcloc") { dir => extract_into(path, dir, opts, mut scan)? }?
+}
+
+priv fn count_with_sloccount(mut file: SourceFile, timeout: u64)
+    needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let tool = match file.language {
+        "C" | "C++" => "c_count",
+        "Java" => "java_count",
+        "Pascal" => "pascal_count",
+        "PHP" => "php_count",
+        "XML" => "xml_count",
+        _ => return,
+    }
+    let path = std.sys.which(tool, .BinaryOnly) ?? ""
+    if path.is_empty() { return }
+    let cmd = std.sys.command(path)
+    cmd.timeout_ns = timeout
+    let child = {
+        let process = std.sys.spawn_stdin(cmd)?
+        errdefer std.sys.PipeChild.abort(move process)
+        process.write_all(file.text)?
+        move process
+    }
+    let output = child.close()?
+    let words = std.text.split_whitespace(output.stdout)
+    if output.status != .Code(0) || words.is_empty() { fail invalid(tool) }
+    let code = std.num.parse_u64(words[0]) catch { _ => fail invalid(tool) }
+    let lines = file.counts.code + file.counts.comment
+    if code > lines { fail invalid(file.path) }
+    file.counts.code = code
+    file.counts.comment = lines - code
+}

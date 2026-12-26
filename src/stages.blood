@@ -1,6 +1,104 @@
 namespace bcloc
 
+priv fn print_stage(mut out: str, path: str, label: str, lines: Vec<str>) {
+    out.push("->")
+    pad_label(mut out, path, 30, false)
+    out.push(" $label\n")
+    for i in 0..lines.len() {
+        std.text.push_pad_start(mut out, "${i+1}", 5, std.text.Char(' '))
+        out.push(" | ${lines[i]}\n")
+    }
+}
+
+priv fn stage_lines(text: str) -> Vec<str> {
+    let rows: Vec<str> = []
+    for line in text.lines() { rows.push(line.clone()) }
+    rows
+}
+
+priv fn doc_pairs(s: str) -> str {
+    let out = ""
+    let start: u64 = 0
+    let i: u64 = 0
+    while i < s.len() {
+        if !triple_at(s, i) { i += 1; continue }
+        let close = i+3
+        while close < s.len() && !triple_at(s, close) { close += 1 }
+        if close == s.len() { break }
+        let prefixed = i > start && (s.byte(i-1) == 85 || s.byte(i-1) == 117)
+        out.push(s[start..(if prefixed { i-1 } else { i })])
+        out.push("/*${s[(i+3)..close]}*/")
+        start = close+3
+        i = start
+    }
+    out.push(s[start..s.len()])
+    out
+}
+
+// Reproduce the intermediate lines only when requested. In cloc's C++
+// filter a line comment consumes one of the two newline separators.
+priv fn show_filter(mut lines: Vec<str>, key: str, args: str, file: SourceFile, opts: Options) {
+    match key {
+        "remove_matches" => {
+            let matcher = pattern(args) catch { Usage { .. } => return }
+            lines.retain { line => !regex.is_match(matcher, line) }
+        },
+        "remove_inline" => {
+            if !opts.remove_inline { return }
+            let matcher = pattern(args) catch { Usage { .. } => return }
+            for line in mut lines { line = apply_filters(line, [Filter { pattern: matcher.clone(), whole: false }]) }
+        },
+        "docstring_to_C" => {
+            if !opts.languages.doc_code { lines = stage_lines(doc_pairs(std.text.join(lines, "\n"))) }
+        },
+        "rm_comments_in_strings" => {
+            let words = std.text.split_whitespace(args)
+            if words.len() < 2 { return }
+            let token = words[1]
+            let delimiter = if words[0] == "[\"`]" { "`" } else { words[0].clone() }
+            lines = stage_lines(mask_strings(std.text.join(lines, "\n"), delimiter, delimiter.len() == 3, token))
+        },
+        "call_regexp_common" if args == "C" || args == "C++" => {
+            let text = std.text.join(lines, if args == "C++" { "\n\n" } else { "\n" })
+            text = without_pairs(text, "/*", "*/")
+            if args == "C++" { text = without_pairs("$text\n", "//", "\n") }
+            lines = stage_lines(text)
+            while !lines.is_empty() && lines[lines.len()-1].is_empty() { let _ = lines.pop() ?? "" }
+        },
+        "remove_html_comments" | "remove_between_general" => {
+            let markers: Vec<str> = if key == "remove_html_comments" { ["<!--", "-->"] } else { std.text.split_whitespace(args) }
+            if markers.len() != 2 { return }
+            lines = stage_lines(without_pairs(std.text.join(lines, "\n"), markers[0], markers[1]))
+            lines.retain { line => !line.trim().is_empty() }
+        },
+        "call_regexp_common" if args == "HTML" => {
+            lines = stage_lines(without_pairs(std.text.join(lines, "\n"), "<!--", "-->"))
+        },
+        _ => lines = filtered_code(file),
+    }
+}
+
 priv fn filter_specs(language: str, opts: LanguageOptions) -> Vec<str> {
     for def in opts.custom { if def.name == language { return def.specs.clone() } }
     filter_names(language)
+}
+
+priv fn filter_stages(file: SourceFile, opts: Options) -> str {
+    let out = ""
+    let lines = stage_lines(file.text)
+    print_stage(mut out, file.path, "Original file:", lines)
+    lines.retain { line => !line.trim().is_empty() }
+    print_stage(mut out, file.path, "Blank lines removed:", lines)
+    for spec in filter_specs(file.language, opts.languages) {
+        let end = spec.find(" ") ?? spec.len()
+        let key = spec[0..end].clone()
+        if key == "rm_comments_in_strings" && !opts.languages.strip_strings { continue }
+        let args = if end < spec.len() { spec[(end+1)..spec.len()].clone() } else { "" }
+        let title = "$key($args)"
+        show_filter(mut lines, key, args, file, opts)
+        print_stage(mut out, file.path, "After $title", lines)
+        lines.retain { line => !line.trim().is_empty() }
+        print_stage(mut out, file.path, "post $title blank cleanup:", lines)
+    }
+    out
 }
