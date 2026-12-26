@@ -1,0 +1,49 @@
+name = "bcloc"
+args = ["--json", "--hide-rate", "{file}"]
+
+[variation.default]
+dialect = "default"
+major = true
+args = []
+
+[variation.default.read]
+claims = "SUM"
+lines = "header.n_lines"
+code = "SUM.code"
+comments = "SUM.comment"
+blanks = "SUM.blank"
+
+[variation.stripstr]
+dialect = "default"
+args = ["--strip-str-comments"]
+
+[variation.docstring-as-code]
+dialect = "docstring-as-code"
+major = true
+args = ["--docstring-as-code"]
+
+[variation.docstring-as-code.read]
+claims = "SUM"
+lines = "header.n_lines"
+code = "SUM.code"
+comments = "SUM.comment"
+blanks = "SUM.blank"
+
+[variation.syntax]
+dialect = "default"
+args = ["--syntax-aware"]
+
+[variation.syntax.read]
+claims = "SUM"
+lines = "header.n_lines"
+code = "SUM.code"
+comments = "SUM.comment"
+blanks = "SUM.blank"
+
+[variation.syntax.read.regions]
+each = "regions[]"
+language = "language"
+lines = "lines"
+code = "code"
+comments = "comment"
+blanks = "blank"

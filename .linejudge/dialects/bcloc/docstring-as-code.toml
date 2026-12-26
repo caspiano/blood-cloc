@@ -1,0 +1,27 @@
+counter = "bcloc"
+dialect = "docstring-as-code"
+buckets = ["code", "comments", "blanks"]
+
+[counts-as-its-own-language]
+rust-doc-comment = false
+vue-template = false
+
+[[rule]]
+name   = "blank-anywhere-is-blank"
+when   = ["blank"]
+bucket = "blanks"
+
+[[rule]]
+name   = "anything-outside-spans-is-code"
+when   = ["has-residue"]
+bucket = "code"
+
+[[rule]]
+name   = "a-string-is-code"
+when   = ["in-string", "!blank"]
+bucket = "code"
+
+[[rule]]
+name   = "a-comment-alone-is-comments"
+when   = ["in-comment", "!has-residue", "!in-string", "!blank"]
+bucket = "comments"
