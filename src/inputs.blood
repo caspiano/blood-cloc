@@ -1,0 +1,49 @@
+namespace bcloc
+
+priv fn invalid(path: str) -> std.sys.IoError {
+    std.sys.IoError { kind: .Invalid, path: path.clone() }
+}
+
+priv fn decode(move data: Vec<u8>, unicode: bool, read_binary: bool) -> str {
+    if data.is_empty() { return "" }
+    if unicode && data.len() >= 2 && ((data[0] == 255 && data[1] == 254) || (data[0] == 254 && data[1] == 255)) {
+        let units: Vec<u16> = []
+        for i in 1..(data.len() / 2) {
+            let a = data[i * 2].to_u16()
+            let b = data[i * 2 + 1].to_u16()
+            units.push(if data[0] == 255 { a + b * 256 } else { b + a * 256 })
+        }
+        return std.sys.utf16_slice_to_utf8(units) ?? ""
+    }
+    if !read_binary && std.bytes.find_byte(data, 0, data.len(), 0) < data.len() { return "" }
+    if data.len() >= 3 && data[0] == 239 && data[1] == 187 && data[2] == 191 {
+        if data.len() == 3 { return "\n" }
+        return std.text.from_utf8_lossy(data[3..data.len()])
+    }
+    // Like Perl's binary-file test, sample the first block. UTF-8 source
+    // can contain any proportion of high bytes.
+    let sample = if data.len() < 512 { data.len() } else { 512u64 }
+    if !read_binary && !unicode && sample >= 4 {
+        let odd: u64 = 0
+        for i in 0..sample {
+            let c = data[i]
+            if c >= 128 || (c < 32 && (c < 8 || c > 13)) { odd += 1 }
+        }
+        if odd * 10 > sample * 3 && !std.bytes.is_valid_utf8(data) { return "" }
+    }
+    let buffer = std.bytes.Bytes.from_vec(move data)
+    std.bytes.Bytes.into_str_lossy(move buffer)
+}
+
+priv fn stdin_bytes() -> Vec<u8> needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let bytes = std.sys.Stdio.read_all_bytes(67108864)?
+    std.bytes.Bytes.into_vec(move bytes)
+}
+
+priv fn read_input(path: str) -> str needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let data = if path == "-" { stdin_bytes()? } else { std.sys.Fs.read(path)? }
+    let bytes = std.bytes.Bytes.from_vec(move data)
+    let text = std.bytes.Bytes.into_str_lossy(move bytes)
+    if text.starts_with("\u{feff}") { return text[3..text.len()].clone() }
+    text
+}

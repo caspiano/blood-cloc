@@ -1,0 +1,47 @@
+namespace bcloc
+
+// cloc passes the original bytes to Perl's output encoding layer. Modern
+// reports encode Unicode scalars so non-ASCII names round-trip.
+priv fn encode_text(text: str, charset: str, classic: bool) -> Option<Vec<u8>> {
+    let encoding = std.text.ascii_lower_str(charset).replace("-", "").replace("_", "")
+    let utf16 = encoding == "utf16" || encoding == "utf16be" || encoding == "utf16le"
+    let utf32 = encoding == "utf32" || encoding == "utf32be" || encoding == "utf32le"
+    let le = encoding.ends_with("le")
+    let latin = encoding == "iso88591" || encoding == "latin1"
+    if !utf16 && !utf32 && !latin && encoding != "utf8" && encoding != "ascii" && encoding != "usascii" {
+        return .None
+    }
+    let bytes = std.bytes.Bytes.new()
+    if encoding == "utf16" { bytes.push_u16_be(0xfeff) }
+    if encoding == "utf32" { bytes.push_u32_be(0xfeff) }
+    for i in 0..text.len() {
+        if !classic && !text.is_char_boundary(i) { continue }
+        let scalar = if classic { text.byte(i).to_u64() } else { std.text.decode_char(text, i).c.to_u64() }
+        if utf16 {
+            if scalar >= 65536 {
+                let high = (0xd800 + ((scalar - 65536) >> 10)).to_u16()
+                if le { bytes.push_u16_le(high) } else { bytes.push_u16_be(high) }
+                scalar = 0xdc00 + (scalar & 1023)
+            }
+            if le { bytes.push_u16_le(scalar.to_u16()) } else { bytes.push_u16_be(scalar.to_u16()) }
+        } else if utf32 {
+            if le { bytes.push_u32_le(scalar.to_u32()) } else { bytes.push_u32_be(scalar.to_u32()) }
+        } else if encoding == "utf8" { let _ = bytes.push_scalar(scalar.to_u32()) }
+        else if scalar < 128 || (latin && scalar < 256) { bytes.push_byte(scalar.to_u8()) }
+        else { bytes.push_str("\\x{${std.text.fmt_hex_u64(scalar, 4)}}") }
+    }
+    .Some(std.bytes.Bytes.into_vec(move bytes))
+}
+
+priv fn transcode(data: [u8], from_name: str, to_name: str, temp: str) -> Vec<u8>
+    needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let dir = std.r#test.TempDir.new_in(temp, "bcloc")?
+    defer std.r#test.TempDir.close_quiet(move dir)
+    let input = std.r#test.TempDir.join(dir, "input")?
+    std.sys.Fs.write_atomic(input, data)?
+    let cmd = std.sys.command("iconv")
+    for arg in ["-f", from_name.clone(), "-t", to_name.clone(), input] { std.sys.arg(mut cmd, arg) }
+    let result = std.sys.run_bytes(cmd, 0)?
+    if result.status != .Code(0) || result.truncated { fail invalid("iconv $from_name to $to_name") }
+    result.stdout
+}
