@@ -18,10 +18,10 @@
 $ bcloc src scripts
 Language      Files  Code  Comments  Blank  Lines
 Blood            40  6989        88    326   7403
-Python            4   325        46     52    423
-Bourne Shell      4   133         4      5    142
+Python            4   327        46     52    425
+Bourne Shell      5   192         6     14    212
 
-Total            48  7447       138    383   7968
+Total            49  7508       140    392   8040
 ```
 
 ## Install
@@ -62,6 +62,50 @@ Run `bcloc` to scan the current directory, or pass files and directories to limi
 | List Python extensions | `bcloc --show-lang=Python` |
 | Read standard input | `bcloc --stdin-name=app.py - < app.py` |
 | Print a repeatable cloc table | `bcloc --format cloc --hide-rate src` |
+
+Count individual files with `--by-file`:
+
+```text
+$ bcloc --by-file scripts
+File                        Code  Comments  Blank  Lines
+scripts/extensions.py        131        12     23    166
+scripts/benchmark.py         120         3      9    132
+scripts/package.sh            69         0      3     72
+scripts/install.sh            58         0      9     67
+scripts/sonar_benchmark.py    44         1      8     53
+scripts/release.py            32        30     12     74
+scripts/toolchain.sh          26         2      1     29
+scripts/linejudge.sh          22         1      1     24
+scripts/compat.sh             17         3      0     20
+
+Total                        519        52     66    637
+```
+
+Emit machine-readable output with `--json` (or `--csv`, `--yaml`, `--xml`, `--md`, `--format sql`):
+
+```text
+$ bcloc --json --hide-rate scripts
+{"header" : {
+  "cloc_url"           : "bcloc",
+  "cloc_version"       : "0.1.0",
+  "n_files"            : 9,
+  "n_lines"            : 637},
+"Python" :{
+  "nFiles": 4,
+  "blank": 52,
+  "comment": 46,
+  "code": 327},
+"Bourne Shell" :{
+  "nFiles": 5,
+  "blank": 14,
+  "comment": 6,
+  "code": 192},
+"SUM": {
+  "blank": 66,
+  "comment": 52,
+  "code": 519,
+  "nFiles": 9} }
+```
 
 - **Output formats**: Pass `--format` (`modern`, `cloc`, `json`, `csv`, `yaml`, `xml`, `md`, `sql`) or shortcuts like `--json` and `--csv`. Combine `--format cloc` with a shortcut (such as `--format cloc --json`) to keep cloc's headings and metadata. Add `--hide-rate` to omit timings.
 - **Writing files**: Pass `--out FILE` to save any report (for example `bcloc --format sql --out counts.sql src` for SQLite). The cloc spelling `--sql=counts.sql` also works.

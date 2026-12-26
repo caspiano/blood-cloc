@@ -31,8 +31,8 @@ This comparison used 31 timed runs per tool after five warmups. Both counters re
 
 | Counter | 1,200 lines | 120,000 lines | 1,200,000 lines |
 | --- | ---: | ---: | ---: |
-| bcloc 0.1.0 | **2.31 ms** | **16.91 ms** | **4.70 ms** |
-| [loc 0.4.1](https://github.com/cgag/loc) | 2.58 ms | 42.74 ms | 7.21 ms |
+| bcloc 0.1.0 | **1.87 ms** | **14.23 ms** | **4.44 ms** |
+| [loc 0.5.0](https://github.com/cgag/loc) | 2.48 ms | 51.37 ms | 8.17 ms |
 
 The middle input has ten times as many files as the largest input. Both tools spend more time processing those files despite reading fewer lines.
 
