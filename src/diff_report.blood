@@ -1,0 +1,115 @@
+namespace bcloc
+
+priv fn diff_report(mut groups: Vec<Change>, fmt: Output, ns: u64, aggregate: bool = false) -> str {
+    let labels = ["same", "modified", "added", "removed"]
+    let total = Change { name: "SUM" }
+    let n = Counts {}
+    for group in groups {
+        for k in 0..4 { add(mut total.counts[k], group.counts[k]); add(mut n, group.counts[k]) }
+    }
+    if fmt.by_file { n.files = 0 }
+    if fmt.encoding == .Xml {
+        let out = header(fmt, n, ns, true)
+        let tag = if fmt.by_file { "file" } else { "language" }
+        for k in 0..4 {
+            out.push("  <${labels[k]}>\n")
+            for group in groups {
+                let c = group.counts[k]
+                let files = if fmt.by_file { 1u64 } else { c.files }
+                out.push("    <$tag name=\"${xml_escape(group.name)}\" files_count=\"$files\" ${xml_counts(c, n, .None, false)} />\n")
+            }
+            let files = if fmt.by_file { 0u64 } else { total.counts[k].files }
+            out.push("    <total sum_files=\"$files\" ${xml_counts(total.counts[k], n, .None, true)} />\n  </${labels[k]}>\n")
+        }
+        out.push("</diff_results>\n")
+        return out
+    }
+    if fmt.encoding == .Json || fmt.encoding == .Yaml {
+        let out = header(fmt, n, ns, true)
+        let order: [u64; 5] = if fmt.classic { [2, 0, 1, 3, 4] } else { [0, 1, 2, 3, 4] }
+        for k in order {
+            let label = if k == 4 { "SUM" } else { labels[k].clone() }
+            if fmt.encoding == .Json {
+                if k == 4 { out.push(" ") }
+                out.push(" \"$label\" : {\n")
+            } else { out.push("$label :\n") }
+            let size: u64 = if k == 4 { 4 } else { groups.len() }
+            for i in 0..size {
+                let name = if k == 4 { labels[order[i]].clone() } else { groups[i].name.clone() }
+                let c = if k == 4 { total.counts[order[i]] } else { groups[i].counts[k] }
+                let files: u64 = if fmt.by_file { 0 } else { c.files }
+                if fmt.encoding == .Json {
+                    if i > 0 { out.push(",\n") }
+                    out.push("  ${quote(name)} : {\n    \"nFiles\" : $files,\n    \"blank\" : ${c.blank},\n    \"comment\" : ${c.comment},\n    \"code\" : ${c.code}\n")
+                    out.push(if k == 4 { "}" } else { "  }" })
+                } else {
+                    let key = if k == 4 { name.clone() } else { "'${name.replace("'", "''")}'" }
+                    out.push("  $key :\n    nFiles : $files\n    blank : ${c.blank}\n    comment : ${c.comment}\n    code : ${c.code}\n")
+                }
+            }
+            if fmt.encoding == .Json { out.push(if k == 4 { "\n} }\n" } else { "\n  },\n" }) }
+        }
+        return out
+    }
+    let title = if fmt.by_file { "File" } else { "Language" }
+    if fmt.encoding == .Csv || fmt.encoding == .Markdown {
+        let md = fmt.encoding == .Markdown
+        let d = if md { "|" } else { fmt.delimiter.clone() }
+        let elapsed = if fmt.hide_rate { "" } else { "T=${std.text.fmt_f64_fixed(ns.to_f64()/1000000000.0, 9)} s" }
+        let banner = if fmt.classic { "github.com/AlDanial/cloc v 2.10 $elapsed" } else { "bcloc v $VERSION $elapsed" }
+        let out = if md { "cloc|$banner\n--- | ---\n\n$title" } else { title.clone() }
+        for key in ["files", "blank", "comment", "code"] {
+            if fmt.by_file && key == "files" { continue }
+            for mark in ["==", "!=", "+", "-"] { out.push("$d $mark $key") }
+        }
+        if md {
+            out.push("| \n:-------|")
+            out.push(std.text.repeat("-------:|", 16))
+        } else if aggregate && fmt.classic {
+            out.push("$d ${banner.trim()}$d")
+        } else if fmt.classic {
+            out.push("$d \"$banner\"")
+        }
+        out.push("\n")
+        for group in groups {
+            out.push(csv_name(group.name, fmt))
+            for num in 0..4 {
+                if fmt.by_file && num == 0 { continue }
+                for c in group.counts {
+                    let values = [c.files, c.blank, c.comment, c.code]
+                    out.push("$d ${values[num]}")
+                }
+            }
+            if fmt.classic || md { out.push("$d ") }
+            out.push("\n")
+        }
+        return out
+    }
+    let classic = fmt.classic
+    let longest: u64 = 17
+    for group in groups { if group.name.len() > longest { longest = group.name.len() } }
+    let rule = separator(longest)
+    let width = longest + if fmt.by_file { 4 } else { 2 }
+    let out = if classic { header(fmt, n, ns, true) } else { "" }
+    if classic { out.push("$rule\n") }
+    line(mut out, title, width, headings(fmt.percent), fmt.by_file)
+    groups.push(total.clone())
+    if classic { out.push("$rule\n") }
+    for group in groups {
+        if classic && group.name == "SUM" { out.push("$rule\n") }
+        if !classic { out.push("\n") }
+        let label = if group.name == "SUM" { "SUM:" } else { group.name.clone() }
+        out.push("$label\n")
+        for k in 0..4 {
+            let c = group.counts[k]
+            let v = values(c, total.counts[k], fmt.percent, group.name == "SUM")
+            if classic && fmt.percent != .None {
+                if c.code == 0 { v = ["${c.files}", "0.00", "0.00", "0"] }
+                else { v[3] = number(scaled(c, total.counts[k], fmt.percent, false).code, fmt.percent, true) }
+            }
+            line(mut out, " ${labels[k]}", width, v, fmt.by_file)
+        }
+    }
+    if classic { out.push("$rule\n") }
+    out
+}

@@ -1,0 +1,69 @@
+namespace bcloc
+
+priv fn scan_list(input: str, opts: Options, mut scan: Scan) needs { std.sys.Fs, std.tasks.Tasks, std.sys.Clock, std.sys.Stdio, std.sys.Process } fails { std.sys.IoError } {
+    for line in input.lines() {
+        let path = line.trim()
+        if path.is_empty() || path.starts_with("#") { continue }
+        let kind = std.sys.Fs.stat(path)?.kind
+        if kind == .File { visit(path.clone(), kind, opts.select.max_bytes, opts, mut scan)? }
+    }
+}
+
+priv struct FilePairs {
+    added: Vec<str> = [],
+    removed: Vec<str> = [],
+    compared: Vec<str> = [],
+    errors: Vec<str> = [],
+}
+
+priv fn pair_group(mut out: str, title: str, mut lines: Vec<str>) {
+    if lines.is_empty() { return }
+    lines.sort()
+    out.push("$title: ${lines.len()}\n")
+    for line in lines { out.push("  $line\n") }
+}
+
+priv fn pair_list(mut files: FilePairs) -> str {
+    let out = ""
+    pair_group(mut out, "Files added", mut files.added)
+    if !files.added.is_empty() { out.push("\n") }
+    pair_group(mut out, "Files removed", mut files.removed)
+    if !files.removed.is_empty() { out.push("\n") }
+    pair_group(mut out, "File pairs compared", mut files.compared)
+    out
+}
+
+// Accept both plain left | right pairs and cloc's --diff-alignment lists.
+priv fn scan_pairs(input: str, opts: Options, mut old: Scan, mut new: Scan, mut pairs: Map<str, str>) needs { std.sys.Fs, std.tasks.Tasks, std.sys.Clock, std.sys.Stdio, std.sys.Process } fails { Usage, std.sys.IoError } {
+    for line in input.lines() {
+        let end = line.find(" ;") ?? line.len()
+        let t = line[0..end].trim()
+        if t.is_empty() || t.starts_with("#") || t.starts_with("Files added:") ||
+            t.starts_with("Files removed:") || t.starts_with("File pairs compared:") { continue }
+        if t.starts_with("+ ") || t.starts_with("- ") {
+            let path = t[2..t.len()].trim()
+            if t.starts_with("+") { visit(path.clone(), .File, opts.select.max_bytes, opts, mut new)? }
+            else { visit(path.clone(), .File, opts.select.max_bytes, opts, mut old)? }
+            continue
+        }
+        let start: u64 = if t.starts_with("== ") || t.starts_with("!= ") { 3 } else { 0 }
+        let split = t.find("|") ?? t.len()
+        if split <= start || split+1 >= t.len() { fail Usage { message: "expected a pair of paths separated by | in $line" } }
+        let left = t[start..split].trim().clone()
+        let right = t[(split+1)..t.len()].trim().clone()
+        visit(left.clone(), .File, opts.select.max_bytes, opts, mut old)?
+        visit(right.clone(), .File, opts.select.max_bytes, opts, mut new)?
+        pairs.insert(left, right)
+    }
+}
+
+priv fn count_side(scan: Scan, output: Output, name: str, ns: u64) needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
+    if output.file.is_empty() {
+        std.sys.Stdio.write_out("$name::\n")?
+        std.sys.Stdio.write_out(report(scan.files, output, ns))?
+    } else {
+        let fmt = output.clone()
+        fmt.file = "${output.file}.$name"
+        write_output(fmt.file, report(scan.files, fmt, ns), fmt)?
+    }
+}

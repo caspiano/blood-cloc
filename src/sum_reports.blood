@@ -1,0 +1,128 @@
+namespace bcloc
+
+// Read the numeric columns from the right so that names can contain spaces.
+priv fn report_number(value: str) -> u64 fails { Usage } {
+    std.num.parse_u64(value.trim()) catch { _ => fail Usage { message: "invalid report value $value" } }
+}
+
+priv fn read_row(line: str, modern: bool) -> Option<Row> fails { Usage } {
+    let words = std.text.split_whitespace(line)
+    let length = words.len()
+    if length > 8 && words[length-4] == "x" && words[length-2] == "=" { length -= 4 }
+    let columns: u64 = if modern { 5 } else { 4 }
+    if length <= columns { return .None }
+    let first = length - columns
+    let files = std.num.parse_u64(words[first]) catch {
+        std.Malformed {} => return .None,
+        std.Overflow {} => fail Usage { message: "too many files in report" },
+    }
+    let name = words[0].clone()
+    for i in 1..first { name.push(" ${words[i]}") }
+    let a = report_number(words[first+1])?
+    let b = report_number(words[first+2])?
+    let c = report_number(words[first+3])?
+    let counts = if modern { Counts { files, code: a, comment: b, blank: c } }
+        else { Counts { files, blank: a, comment: b, code: c } }
+    .Some(Row { label: name, counts })
+}
+
+// External reports can contain arbitrary integers. Check the sum before
+// adding a row to either its language or the overall totals.
+priv fn reserve_counts(mut remaining: u64, counts: Counts) fails { Usage } {
+    for value in [counts.files, counts.code, counts.comment, counts.blank] {
+        if value > remaining { fail Usage { message: "report totals overflow" } }
+        remaining -= value
+    }
+}
+
+priv fn read_summary(input: str, mut rows: Vec<Row>, mut languages: Map<str, u64>, mut remaining: u64) -> Counts fails { Usage } {
+    let total = Counts {}
+    let modern = false
+    for line in input.lines() {
+        if line.starts_with("Language ") { modern = line.ends_with("Lines"); continue }
+        if line.starts_with("SUM:") || line.starts_with("Total ") { break }
+        if read_row(line, modern)? is .Some(row) {
+            reserve_counts(mut remaining, row.counts)?
+            accumulate(mut rows, mut languages, row.label, row.counts)
+            add(mut total, row.counts)
+        }
+    }
+    total
+}
+
+priv fn read_diff_row(line: str, delimiter: str) -> Change fails { Usage } {
+    let fields: Vec<str> = []
+    for part in line.split(delimiter) { fields.push(part.trim().clone()) }
+    if fields.len() < 17 { fail Usage { message: "expected a CSV diff by language" } }
+    let change = Change { name: fields[0].clone() }
+    for i in 0..4 {
+        change.counts[i] = Counts { files: report_number(fields[1+i])?, blank: report_number(fields[5+i])?,
+            comment: report_number(fields[9+i])?, code: report_number(fields[13+i])? }
+    }
+    change
+}
+
+priv fn read_diff_report(input: str, fmt: Output, mut groups: Vec<Change>, mut labels: Map<str, u64>, mut remaining: u64) fails { Usage } {
+    let change = Change { name: "" }
+    let active = false
+    for line in input.lines() {
+        if line.starts_with("Language") && line.contains("files") { active = true; continue }
+        if !active || line.is_empty() || line.starts_with("---") { continue }
+        if line.starts_with("SUM:") { break }
+        if fmt.encoding == .Csv {
+            let row = read_diff_row(line, fmt.delimiter)?
+            for counts in row.counts { reserve_counts(mut remaining, counts)? }
+            combine(mut groups, mut labels, move row)
+        } else if !line.starts_with(" ") {
+            change = Change { name: line.trim().clone() }
+        } else if read_row(line, false)? is .Some(row) {
+            let k: u64 = match row.label {
+                "same" => 0, "modified" => 1, "added" => 2, "removed" => 3,
+                _ => fail Usage { message: "unknown diff category ${row.label}" },
+            }
+            change.counts[k] = row.counts
+            if k == 3 {
+                for counts in change.counts { reserve_counts(mut remaining, counts)? }
+                combine(mut groups, mut labels, change.clone())
+            }
+        }
+    }
+}
+
+priv fn sum_reports(paths: Vec<str>, opts: Options) needs { std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Env } fails { std.sys.IoError, Usage } {
+    let fmt = opts.fmt.clone()
+    fmt.hide_rate = true
+    fmt.by_file = false
+    let languages: Map<str, u64> = Map.new()
+    let remaining = if fmt.percent == .None { std.u64.MAX } else { std.u64.MAX / 10000 }
+    if opts.diff {
+        let groups: Vec<Change> = []
+        for path in paths { read_diff_report(read_input(path)?, fmt, mut groups, mut languages, mut remaining)? }
+        if groups.is_empty() { fail Usage { message: "expected a cloc diff report" } }
+        let text = diff_report(mut groups, fmt, 0, true)
+        if fmt.file.is_empty() { std.sys.Stdio.write_out("\n$text\n")? }
+        else { write_output(fmt.file, text, fmt)? }
+        return
+    }
+    let rows: Vec<Row> = []
+    let files: Vec<Row> = []
+    let names: Map<str, u64> = Map.new()
+    let total = Counts {}
+    for path in paths {
+        let counts = read_summary(read_input(path)?, mut rows, mut languages, mut remaining)?
+        if counts.files == 0 { fail Usage { message: "no counts found in $path" } }
+        accumulate(mut files, mut names, path, counts)
+        add(mut total, counts)
+    }
+    order_rows(mut rows)
+    order_rows(mut files)
+    let lang = header(fmt, total, 0, false)
+    let by_path = "\n"
+    table(mut lang, rows, total, fmt)
+    table(mut by_path, files, total, fmt, "File")
+    if fmt.file.is_empty() { std.sys.Stdio.write_out("\n$lang\n$by_path")? }
+    else {
+        write_output("${fmt.file}.lang", lang, fmt)?
+        write_output("${fmt.file}.file", by_path, fmt)?
+    }
+}

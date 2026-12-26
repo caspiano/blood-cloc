@@ -6,6 +6,29 @@ priv struct Change {
     counts: [Counts; 4] = [Counts {}, Counts {}, Counts {}, Counts {}],
 }
 
+priv fn common_prefix(files: Vec<SourceFile>) -> u64 {
+    if files.is_empty() { return 0 }
+    let first = files[0].path
+    let end = first.len()
+    for file in files {
+        let i: u64 = 0
+        while i < end && i < file.path.len() && first.byte(i) == file.path.byte(i) { i += 1 }
+        end = i
+    }
+    while end > 0 && first.byte(end-1) != 47 { end -= 1 }
+    end
+}
+
+priv fn basename_index(files: Vec<SourceFile>) -> Map<str, u64> {
+    let index: Map<str, u64> = Map.new()
+    for i in 0..files.len() {
+        let base = std.path.file_name(files[i].path) ?? files[i].path.clone()
+        let value = if index.contains(base) { files.len() } else { i }
+        index.insert(base, value)
+    }
+    index
+}
+
 priv struct Parts {
     comments: Vec<str> = [],
     code: Vec<str> = [],
@@ -61,4 +84,105 @@ priv fn parts(file: SourceFile, opts: Options, limit: TimeLimit) -> Parts needs 
         i += 1
     }
     result
+}
+
+priv fn combine(mut groups: Vec<Change>, mut labels: Map<str, u64>, move change: Change) {
+    if labels.get_cloned(change.name) is .Some(i) {
+        for k in 0..4 { add(mut groups[i].counts[k], change.counts[k]) }
+    } else {
+        labels.insert(change.name.clone(), groups.len())
+        groups.push(move change)
+    }
+}
+
+priv fn compare_files(before: SourceFile, after: SourceFile, opts: Options, mut change: Change) needs { std.sys.Clock } fails { Expired } {
+    if before.text == after.text && before.trace.kinds == after.trace.kinds {
+        change.counts[0] = before.counts
+        return
+    }
+    change.counts[1].files = 1
+    if before.trace.kinds.is_empty() && after.trace.kinds.is_empty() { return }
+    let limit = TimeLimit { start: std.sys.Clock.now(), duration: opts.compare.diff_timeout }
+    let a = parts(before, opts, limit)?
+    let b = parts(after, opts, limit)?
+    let comments = changes(a.comments, b.comments, limit)?
+    let code = changes(a.code, b.code, limit)?
+    for k in 0..4 {
+        change.counts[k].comment = comments[k]
+        change.counts[k].code = code[k]
+    }
+    let left = before.counts.blank
+    let right = after.counts.blank
+    if left > right { change.counts[3].blank = left-right }
+    else { change.counts[2].blank = right-left }
+}
+
+priv fn comparison(old: Scan, new: Scan, pairs: Map<str, str>, opts: Options, start: u64, mut alignment: FilePairs) -> str needs { std.sys.Clock } {
+    let groups: Vec<Change> = []
+    let labels: Map<str, u64> = Map.new()
+    let index: Map<str, u64> = Map.new()
+    let matched: Vec<bool> = []
+    let explicit = !opts.compare.pair_list.is_empty()
+    let revisions = old.revision && new.revision
+    let single = !explicit && !revisions && old.files.len() == 1 && new.files.len() == 1
+    let strip = !explicit && !revisions
+    let left_names = if strip { basename_index(old.files) } else { Map.new() }
+    let right_names = if strip { basename_index(new.files) } else { Map.new() }
+    let left = if strip { common_prefix(old.files) } else { 0u64 }
+    let right = if strip { common_prefix(new.files) } else { 0u64 }
+    for i in 0..new.files.len() {
+        let path = new.files[i].path
+        index.insert(path[right..path.len()].clone(), i)
+        matched.push(false)
+    }
+    for file in old.files {
+        let name = if opts.fmt.by_file { file_label(file.path, opts.fmt) } else { file.language.clone() }
+        let change = Change { name }
+        if opts.fmt.encoding == .Sql { change.language = file.language.clone() }
+        let key = if explicit { pairs.get_cloned(file.path) ?? "" } else { file.path[left..file.path.len()].clone() }
+        let j = if single { 0u64 } else { index.get_cloned(key) ?? new.files.len() }
+        if strip && j == new.files.len() {
+            let base = std.path.file_name(file.path) ?? file.path.clone()
+            if (left_names.get_cloned(base) ?? old.files.len()) < old.files.len() {
+                j = right_names.get_cloned(base) ?? new.files.len()
+            }
+        }
+        if j == new.files.len() || (!single && new.files[j].language != file.language) {
+            if !allowed_path(file.path, opts.select) { continue }
+            if !opts.compare.alignment.is_empty() { alignment.removed.push("- ${file.path} ; ${file.language}") }
+            change.counts[3] = file.counts
+        } else {
+            matched[j] = true
+            if !allowed_path(file.path, opts.select) || !allowed_path(new.files[j].path, opts.select) { continue }
+            if revisions && !opts.compare.git_all && file.text == new.files[j].text { continue }
+            if !opts.compare.alignment.is_empty() {
+                let sign = if file.text == new.files[j].text { "==" } else { "!=" }
+                alignment.compared.push("$sign ${file.path} | ${new.files[j].path} ; ${file.language}")
+            }
+            compare_files(file, new.files[j], opts, mut change) catch {
+                Expired {} => {
+                    if opts.show_errors { alignment.errors.push("Diff error, exceeded timeout:  ${file.path}") }
+                    continue
+                },
+            }
+        }
+        combine(mut groups, mut labels, move change)
+    }
+    for j in 0..new.files.len() {
+        if matched[j] || !allowed_path(new.files[j].path, opts.select) { continue }
+        let file = new.files[j]
+        let name = if opts.fmt.by_file { file_label(file.path, opts.fmt) } else { file.language.clone() }
+        let change = Change { name }
+        if opts.fmt.encoding == .Sql { change.language = file.language.clone() }
+        if !opts.compare.alignment.is_empty() { alignment.added.push("+ ${file.path} ; ${file.language}") }
+        change.counts[2] = file.counts
+        combine(mut groups, mut labels, move change)
+    }
+    if opts.fmt.encoding == .Sql { return sql_report([], groups, opts, std.sys.Clock.now()-start) }
+    groups.sort_by { a, b =>
+        let x = a.counts[0].code + a.counts[1].code + a.counts[2].code + a.counts[3].code
+        let y = b.counts[0].code + b.counts[1].code + b.counts[2].code + b.counts[3].code
+        if x == y { a.name.cmp(b.name) } else { y.cmp(x) }
+    }
+    diff_report(mut groups, opts.fmt, std.sys.Clock.now() - start)
 }
