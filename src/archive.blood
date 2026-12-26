@@ -1,0 +1,188 @@
+namespace bcloc
+
+priv const MAX_EXPANDED: u64 = 268435456
+
+priv fn tar_decoder(path: str) -> str {
+    if path.ends_with(".tar.bz2") { return "bzip2" }
+    if path.ends_with(".tar.xz") { return "xz" }
+    if path.ends_with(".tar.Z") { return "gzip" }
+    ""
+}
+
+priv fn archive_name(path: str) -> bool {
+    path.ends_with(".whl") || path.ends_with(".zip") || path.ends_with(".tar") || path.ends_with(".tar.gz") || path.ends_with(".tgz") || !tar_decoder(path).is_empty()
+}
+
+priv fn member_path(path: str, name: str, depth: u64, multiple: bool) -> str {
+    if depth == 0 && !multiple { return name.clone() }
+    "$path!/$name"
+}
+
+priv fn member(name: str, opts: Options) -> bool {
+    if name.is_empty() || name.starts_with("/") || name.ends_with("/") || name.contains("\u{0000}") || name.contains("\\") { return false }
+    for part in name.split("/") { if part == ".." { return false } }
+    !excluded_path(name, opts.select) && (archive_name(name) || candidate(name, opts))
+}
+
+priv fn zip_members(path: str, data: [u8], opts: Options, mut scan: Scan, depth: u64, mut remaining: u64) needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
+    if data.len < 22 { fail invalid(path) }
+    let end = data.len - 22
+    while std.bytes.load_u32_le(data, end).to_u64() != 0x06054b50 || end + 22 + std.bytes.load_u16_le(data, end + 20).to_u64() != data.len {
+        if end == 0 || data.len - end > 65557 { fail invalid(path) }
+        end -= 1
+    }
+    if std.bytes.load_u32_le(data, end + 4).to_u64() != 0 { fail invalid(path) }
+    let entries = std.bytes.load_u16_le(data, end + 10).to_u64()
+    let pos = std.bytes.load_u32_le(data, end + 16).to_u64()
+    if pos + std.bytes.load_u32_le(data, end + 12).to_u64() != end { fail invalid(path) }
+    for _ in 0..entries {
+        if pos + 46 > end || std.bytes.load_u32_le(data, pos).to_u64() != 0x02014b50 { fail invalid(path) }
+        let start = pos + 46
+        let stop = start + std.bytes.load_u16_le(data, pos + 28).to_u64()
+        let next = stop + std.bytes.load_u16_le(data, pos + 30).to_u64() + std.bytes.load_u16_le(data, pos + 32).to_u64()
+        if next > end { fail invalid(path) }
+        let name = std.text.from_utf8_lossy(data[start..stop])
+        let directory = pos
+        pos = next
+        if (data[directory + 41] & 240) == 160 || !member(name, opts) { continue }
+        let offset = std.bytes.load_u32_le(data, directory + 42).to_u64()
+        let size = std.bytes.load_u32_le(data, directory + 24).to_u64()
+        let method = std.bytes.load_u16_le(data, directory + 10).to_u64()
+        if size > opts.select.max_bytes && !archive_name(name) { continue }
+        if size > remaining { fail invalid(path) }
+        remaining -= size
+        if offset + 30 > directory || std.bytes.load_u32_le(data, offset).to_u64() != 0x04034b50 || (data[directory + 8] & 1) != 0 { fail invalid(path) }
+        let begin = offset + 30 + std.bytes.load_u16_le(data, offset + 26).to_u64() + std.bytes.load_u16_le(data, offset + 28).to_u64()
+        let finish = begin + std.bytes.load_u32_le(data, directory + 20).to_u64()
+        if finish > directory || (method == 0 && finish - begin != size) { fail invalid(path) }
+        let bytes = if method == 0 { std.slice.to_vec(data[begin..finish]) }
+            else if method == 8 { std.compress.deflate.inflate_raw(data[begin..finish], size) catch { _ => fail invalid(path) } }
+            else { fail invalid(path) }
+        if bytes.len() != size || std.hash.crc32(bytes).to_u64() != std.bytes.load_u32_le(data, directory + 16).to_u64() { fail invalid(path) }
+        unpack(member_path(path, name, depth, scan.multiple), move bytes, opts, mut scan, depth+1, mut remaining)?
+    }
+    if pos != end { fail invalid(path) }
+}
+
+priv fn octal(field: [u8], path: str) -> u64 fails { std.sys.IoError } {
+    let n: u64 = 0
+    for c in field {
+        if c == 0 || c == 32 { continue }
+        if c < 48 || c > 55 { fail invalid(path) }
+        n = n * 8 + c.to_u64() - 48
+    }
+    n
+}
+
+priv fn tar_name(field: [u8]) -> str {
+    let n: u64 = 0
+    while n < field.len && field[n] != 0 { n += 1 }
+    std.text.from_utf8_lossy(field[0..n])
+}
+
+// A PAX record length includes its decimal prefix, space and final newline.
+priv fn pax_path(data: [u8], path: str) -> str fails { std.sys.IoError } {
+    let pos: u64 = 0
+    let name = ""
+    while pos < data.len {
+        let start = pos
+        let size: u64 = 0
+        while pos < data.len && data[pos] >= 48 && data[pos] <= 57 {
+            size = size * 10 + data[pos].to_u64() - 48
+            if size > data.len - start { fail invalid(path) }
+            pos += 1
+        }
+        let end = start + size
+        if pos + 1 >= end || data[pos] != 32 || data[end-1] != 10 { fail invalid(path) }
+        let field = std.text.from_utf8_lossy(data[(pos+1)..(end-1)])
+        if field.starts_with("path=") { name = field[5..field.len()].clone() }
+        pos = end
+    }
+    name
+}
+
+priv fn tar_members(path: str, data: [u8], opts: Options, mut scan: Scan, depth: u64, mut remaining: u64) needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
+    let pos: u64 = 0
+    let extended = ""
+    while pos + 512 <= data.len {
+        let header = data[pos..(pos + 512)]
+        let sum: u64 = 0
+        for i in 0..512 { sum += if i >= 148 && i < 156 { 32 } else { header[i].to_u64() } }
+        if sum == 256 && header[148] == 0 { return }
+        if sum != octal(header[148..156], path)? { fail invalid(path) }
+        let size = octal(header[124..136], path)?
+        pos += 512
+        if pos + size > data.len || pos + size > MAX_EXPANDED { fail invalid(path) }
+        let kind = header[156]
+        if kind == 76 { extended = tar_name(data[pos..(pos+size)]) }
+        else if kind == 120 { extended = pax_path(data[pos..(pos+size)], path)? }
+        else if kind == 48 || kind == 0 {
+            let name = tar_name(header[0..100])
+            let prefix = tar_name(header[345..500])
+            if !prefix.is_empty() { name = "$prefix/$name" }
+            if !extended.is_empty() { name = std.mem.take(mut extended) }
+            if (size <= opts.select.max_bytes || archive_name(name)) && member(name, opts) {
+                let bytes = std.slice.to_vec(data[pos..(pos + size)])
+                unpack(member_path(path, name, depth, scan.multiple), move bytes, opts, mut scan, depth+1, mut remaining)?
+            }
+        }
+        if kind != 76 && kind != 120 && kind != 75 { extended = "" }
+        pos += ((size + 511) / 512) * 512
+    }
+    fail invalid(path)
+}
+
+// External codecs only supply bytes. The TAR reader still checks names,
+// member types and lengths, including for archives inside other archives.
+priv fn decompress_tar(program: str, path: str, remaining: u64) -> Vec<u8>
+    needs { std.sys.Process } fails { std.sys.IoError } {
+    if remaining == 0 { fail invalid(path) }
+    let cmd = std.sys.command(program)
+    if program == "xz" { std.sys.arg(mut cmd, "--memlimit-decompress=256MiB") }
+    std.sys.arg(mut cmd, "-dc")
+    std.sys.arg(mut cmd, "--")
+    std.sys.arg(mut cmd, path)
+    let result = std.sys.run_bytes(cmd, remaining)?
+    if result.status != .Code(0) || result.truncated { fail invalid(path) }
+    result.stdout
+}
+
+// All nested members share one expansion budget.
+priv fn unpack(path: str, move raw: Vec<u8>, opts: Options, mut scan: Scan, depth: u64, mut remaining: u64) needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
+    if !archive_name(path) {
+        if !scan.scratch.is_empty() {
+            let start = if scan.multiple { (path.find("!/") catch { _ => fail invalid(path) }) + 2 } else { 0u64 }
+            save_member(scan.scratch, path[start..path.len()].clone(), raw)?
+        }
+        merge(mut scan, path.clone(), count_bytes(path, move raw, opts)?, opts)
+        return
+    }
+    if depth >= 8 { fail invalid(path) }
+    if path.ends_with(".zip") || path.ends_with(".whl") {
+        zip_members(path, raw, opts, mut scan, depth, mut remaining)?
+    } else {
+        let codec = tar_decoder(path)
+        if !codec.is_empty() {
+            if depth > 0 {
+                raw = std.r#test.with_temp_dir("bcloc") { dir =>
+                    let file = "$dir/input"
+                    std.sys.Fs.write_atomic(file, raw)?
+                    decompress_tar(codec, file, remaining)?
+                }?
+            }
+        } else if !path.ends_with(".tar") {
+            raw = std.compress.gzip.decompress(raw, remaining) catch { _ => fail invalid(path) }
+        }
+        if raw.len() > remaining { fail invalid(path) }
+        remaining -= raw.len()
+        tar_members(path, raw, opts, mut scan, depth, mut remaining)?
+    }
+}
+
+priv fn archive(path: str, opts: Options, mut scan: Scan) needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
+    if !opts.scratch.is_empty() { scan.scratch = scratch_dir(opts.scratch)? }
+    let remaining = MAX_EXPANDED
+    let codec = tar_decoder(path)
+    let data = if codec.is_empty() { std.sys.Fs.read(path)? } else { decompress_tar(codec, path, remaining)? }
+    unpack(path, move data, opts, mut scan, 0, mut remaining)?
+}
