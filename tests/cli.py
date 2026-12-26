@@ -199,3 +199,46 @@ with tempfile.TemporaryDirectory() as directory:
     assert str(paths[0]) in reverse and str(duplicate) not in reverse
     report = json.loads(run("--json", "--skip-uniqueness", *paths, duplicate))
     assert report["SUM"] == counts(301, 0, 301, 6020)
+
+# .gitignore files are respected by default in modern mode, disabled by --no-ignore and --format cloc.
+with tempfile.TemporaryDirectory() as directory:
+    root = Path(directory)
+    (root / ".git").mkdir()
+    (root / ".gitignore").write_text("node_modules/\n*.gen.py\n!keep.gen.py\n/top.c\n")
+    (root / "main.py").write_text("x = 1\n")
+    (root / "skip.gen.py").write_text("y = 2\n")
+    (root / "keep.gen.py").write_text("z = 3\n")
+    (root / "top.c").write_text("int a;\n")
+    (root / "node_modules").mkdir()
+    (root / "node_modules" / "dep.js").write_text("const d = 1;\n")
+    (root / "sub").mkdir()
+    (root / "sub" / "top.c").write_text("int b;\n")
+    (root / "sub" / ".gitignore").write_text("local.py\n")
+    (root / "sub" / "local.py").write_text("w = 4\n")
+
+    default = json.loads(run("--json", "--by-file", root))
+    assert default["SUM"]["nFiles"] == 3
+    assert str(root / "main.py") in default
+    assert str(root / "keep.gen.py") in default
+    assert str(root / "sub" / "top.c") in default
+    assert str(root / "skip.gen.py") not in default
+    assert str(root / "top.c") not in default
+    assert str(root / "node_modules" / "dep.js") not in default
+    assert str(root / "sub" / "local.py") not in default
+
+    # Scanning a subdirectory still respects ancestor .gitignore up to .git.
+    sub_only = json.loads(run("--json", "--by-file", root / "sub"))
+    assert sub_only["SUM"]["nFiles"] == 1
+    assert str(root / "sub" / "top.c") in sub_only
+
+    # Explicit file arguments bypass .gitignore.
+    explicit = json.loads(run("--json", "--by-file", root / "top.c"))
+    assert explicit["SUM"]["nFiles"] == 1
+
+    # --no-ignore counts everything.
+    no_ignore = json.loads(run("--no-ignore", "--json", "--by-file", root))
+    assert no_ignore["SUM"]["nFiles"] == 7
+
+    # --format cloc disables .gitignore for cloc 2.10 parity.
+    classic = json.loads(run("--format", "cloc", "--json", "--by-file", root))
+    assert classic["SUM"]["nFiles"] == 7

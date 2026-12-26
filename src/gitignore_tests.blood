@@ -1,0 +1,37 @@
+namespace bcloc
+
+test "gitignore glob matching" {
+    assert glob_match("*.log", "debug.log")
+    assert !glob_match("*.log", "dir/debug.log")
+    assert glob_match("**/foo", "foo")
+    assert glob_match("**/foo", "a/b/foo")
+    assert glob_match("a/**/b", "a/b")
+    assert glob_match("a/**/b", "a/x/y/b")
+    assert glob_match("dist/**", "dist/a/b.js")
+    assert glob_match("file?.txt", "file1.txt")
+    assert !glob_match("file?.txt", "file/.txt")
+    assert glob_match("file[0-9].c", "file7.c")
+    assert !glob_match("file[!0-9].c", "file7.c")
+    assert glob_match("file[!0-9].c", "filea.c")
+}
+
+test "gitignore parsing and precedence" {
+    let rules = parse_gitignore("# comment\n\n*.log\n!important.log\nbuild/\n/root.py\nfoo/bar.c\n")
+    let scopes: Vec<IgnoreScope> = [IgnoreScope { base: ".", prefix: "", rules }]
+    assert is_gitignored(scopes, "./app.log", "app.log", false)
+    assert !is_gitignored(scopes, "./important.log", "important.log", false)
+    assert is_gitignored(scopes, "./build", "build", true)
+    assert !is_gitignored(scopes, "./build", "build", false)
+    assert is_gitignored(scopes, "./root.py", "root.py", false)
+    assert !is_gitignored(scopes, "./sub/root.py", "root.py", false)
+    assert is_gitignored(scopes, "./foo/bar.c", "bar.c", false)
+    assert !is_gitignored(scopes, "./x/foo/bar.c", "bar.c", false)
+}
+
+test "gitignore ancestor prefix" {
+    let rules = parse_gitignore("/src/gen/\n*.tmp\n")
+    let scopes: Vec<IgnoreScope> = [IgnoreScope { base: "src", prefix: "src", rules }]
+    assert is_gitignored(scopes, "src/gen", "gen", true)
+    assert !is_gitignored(scopes, "src/sub/gen", "gen", true)
+    assert is_gitignored(scopes, "src/a.tmp", "a.tmp", false)
+}

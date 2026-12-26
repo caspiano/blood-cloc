@@ -109,7 +109,13 @@ priv fn scan_input(path: str, input: Input, opts: Options, mut scan: Scan) needs
     } else {
         // cloc exempts files explicitly named on the command line from the size limit.
         let limit = if opts.vcs.is_empty() && opts.lists.is_empty() { std.u64.MAX } else { opts.select.max_bytes }
+        let saved_ignores = scan.ignores.len()
+        if kind == .Dir && opts.select.respect_ignore {
+            let ancestors = load_ancestor_ignores(path)
+            for scope in move ancestors { scan.ignores.push(move scope) }
+        }
         visit(path.clone(), kind, limit, opts, mut scan)?
+        while scan.ignores.len() > saved_ignores { pop_ignore(mut scan.ignores) }
     }
 }
 

@@ -71,7 +71,7 @@ def counts(binary, root, name, flags):
 
 def compare(reference, root, name, samples=(), flags=()):
     ref = counts(reference, root, name, flags)
-    got = counts(Path("bcloc").resolve(), root, name, flags)
+    got = counts(Path("bcloc").resolve(), root, name, ("--format", "cloc", *flags))
     seen = ref.keys() | got.keys()
     mismatches = sorted(path for path in seen if ref.get(path) != got.get(path))
     if mismatches:

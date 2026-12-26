@@ -24,6 +24,7 @@ priv struct Scan {
     multiple: bool = false,
     revision: bool = false,
     ancestors: Vec<str> = [],
+    ignores: Vec<IgnoreScope> = [],
     inventory: Inventory = Inventory {},
     errors: Vec<str> = [],
     processed: u64 = 0,
@@ -54,12 +55,22 @@ priv fn visit(move path: str, kind: std.sys.FileKind, limit: u64, opts: Options,
             if scan.ancestors.contains(real) { return }
             scan.ancestors.push(real)
         }
+        let pushed_ignore = false
+        if opts.select.respect_ignore {
+            if read_dir_gitignore(path) is .Some(scope) {
+                scan.ignores.push(move scope)
+                pushed_ignore = true
+            }
+        }
         for entry in std.sys.Fs.list(path)? {
             let child = if path.ends_with("/") { "$path${entry.name}" } else { "$path/${entry.name}" }
             if entry.kind != .Dir && opts.select.excluded.contains(entry.name) { continue }
             if entry.kind == .Dir && (!opts.select.recurse || excluded_directory(child, entry.name, opts.select)) { continue }
+            if opts.select.respect_ignore && !scan.ignores.is_empty() &&
+                is_gitignored(scan.ignores, child, entry.name, entry.kind == .Dir) { continue }
             visit(move child, entry.kind, opts.select.max_bytes, opts, mut scan)?
         }
+        if pushed_ignore { pop_ignore(mut scan.ignores) }
         if opts.select.follow { let _ = scan.ancestors.pop() ?? "" }
     } else if entry_kind == .File {
         scan.pending.push(InputFile { path: move path, limit })

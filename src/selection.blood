@@ -29,6 +29,7 @@ priv struct Selection {
     fullpath: bool = false,
     follow: bool = false,
     recurse: bool = true,
+    respect_ignore: bool = true,
     max_bytes: u64 = 104857600,
     exclude_lists: Vec<str> = [],
     excluded_paths: Vec<str> = [],

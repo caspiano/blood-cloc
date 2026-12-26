@@ -15,6 +15,7 @@ Options
   --json, --csv                 Use with --format cloc for cloc-compatible output
   --by-file                     Show counts for each file
   --exclude-dir DIR,...         Skip directories by name
+  --no-ignore                   Do not respect .gitignore files
   --include-lang LANG,...       Count only these languages
   --diff OLD NEW                Compare files or directories
   --out FILE                    Save the report
@@ -56,6 +57,7 @@ Inputs
 
 Selection
   --exclude-dir=DIR,...     Skip directories by name.
+  --no-ignore               Do not respect .gitignore files.
   --include-ext=EXT,...     Count only these extensions.
   --exclude-ext=EXT,...     Skip these extensions.
   --include-lang=LANG,...   Count only these languages.
@@ -492,6 +494,7 @@ priv fn parse(args: Vec<str>) -> Command fails { Usage } {
             "--fullpath" => opts.select.fullpath = true,
             "--follow-links" | "--follow-link" => opts.select.follow = true,
             "--no-recurse" => opts.select.recurse = false,
+            "--no-ignore" => opts.select.respect_ignore = false,
             "--ignore-case-ext" => opts.languages.fold_ext = true,
             "--only-count-files" => opts.files_only = true,
             "--skip-uniqueness" => opts.unique = false,
@@ -529,6 +532,7 @@ priv fn parse(args: Vec<str>) -> Command fails { Usage } {
         opts.fmt.classic = true
         opts.fmt.by_file = opts.fmt.numbered >= 3
     }
+    if opts.fmt.classic { opts.select.respect_ignore = false }
     if opts.fmt.encoding == .Sql {
         opts.fmt.by_file = true
     } else if opts.sql.append || !opts.sql.project.is_empty() || opts.sql.style != .SQLite {
