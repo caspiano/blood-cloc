@@ -1,5 +1,143 @@
 namespace bcloc
 
+priv const HELP: str = "Usage: bcloc [OPTIONS] [--] [PATH ...]
+
+Count code, comments and blank lines by language.
+
+Examples
+  bcloc                         Scan the current directory
+  bcloc src tests               Scan specific paths
+  bcloc --json --hide-rate src  Get repeatable JSON
+  bcloc --git --diff main HEAD  Compare two Git revisions
+
+Options
+  --format FORMAT               modern (default), cloc, json, csv, yaml, xml, md, sql
+  --json, --csv                 Use with --format cloc for cloc-compatible output
+  --by-file                     Show counts for each file
+  --exclude-dir DIR,...         Skip directories by name
+  --include-lang LANG,...       Count only these languages
+  --diff OLD NEW                Compare files or directories
+  --out FILE                    Save the report
+  --version                     Show the installed version
+  -h, --help                    Show this help
+  --help-all                    List all options and cloc compatibility flags
+"
+
+priv const FULL_HELP: str = "Usage: bcloc [OPTIONS] [--] [PATH ...]
+Count code, comments and blank lines. The default path is the current directory.
+
+Inputs
+  --config=FILE             Read one option per line. Command-line values win.
+  --stdin-name=NAME -       Read source from standard input.
+  --list-file=FILE          Read one path per line. Use - for standard input.
+  --vcs=git                 Count tracked files in the working tree.
+  --vcs=svn                 Count files listed by svn list -R.
+  --vcs=COMMAND             Read paths from a shell command. Alias --files-from.
+  --include-submodules      Include tracked files in Git submodules.
+  --windows, --unix         Choose path separators for input lists.
+  --git REV                 Count a local Git revision.
+  --diff OLD NEW            Compare files, directories or archives.
+                            Add --git to compare changed files in two revisions.
+  --git-diff-rel            Compare changed files in two revisions.
+  --git-diff-all            Compare all files in two revisions.
+  --count-and-diff OLD NEW  Show both counts and the difference.
+  --diff-alignment=FILE     Save added, removed and paired paths for reuse.
+  --diff-list-file=FILE     Compare file pairs separated by |.
+  --diff-list-files A B     Compare the paths in two files.
+  --ignore-whitespace       Ignore whitespace differences.
+  --ignore-case             Ignore case differences in a diff.
+  --unicode                 Read UTF-16 files with a byte-order mark.
+  --encoding=NAME           Decode source text in a specific encoding.
+  --read-binary-files       Count files that contain binary data.
+  --extract-with=CMD        Extract with a shell command. Use >FILE< for the input.
+  --sdir=DIR                Keep extracted files under DIR.
+  --use-sloccount           Use installed SLOCCount counters when available.
+  --skip-archive=REGEX      Skip input paths that end in this pattern.
+
+Selection
+  --exclude-dir=DIR,...     Skip directories by name.
+  --include-ext=EXT,...     Count only these extensions.
+  --exclude-ext=EXT,...     Skip these extensions.
+  --include-lang=LANG,...   Count only these languages.
+  --exclude-lang=LANG,...   Skip these languages.
+  --match-f, --not-match-f REGEX     Select or skip filenames.
+  --match-d, --not-match-d REGEX     Select or skip directories.
+  --include-content, --exclude-content REGEX   Filter file contents.
+  --fullpath                Match patterns against paths.
+  --exclude-list-file=FILE  Skip the paths in FILE.
+  --no-recurse              Skip subdirectories.
+  --follow-links            Follow symbolic links.
+  --processes=N             Limit workers (default 6). Zero runs serially.
+  --timeout=SECONDS         Skip counts that exceed the time limit.
+  --diff-timeout=SECONDS    Limit time per file pair. Zero disables the limit.
+  --max-file-size=MB        Skip larger files in directories (default 100 MB).
+  --ignore-case-ext         Use lowercase extensions.
+  --skip-leading=N[,EXT]    Skip the first N lines.
+  --ignore-regex=LANG|REGEX Skip matching lines. Use * for all languages.
+  --only-count-files        Count files without classifying their lines.
+  --skip-uniqueness         Count duplicate files.
+  --no-autogen              Skip generated code. Use --no-autogen list for names.
+
+Language rules
+  --show-lang[=LANG]        List languages and their extensions.
+  --show-ext[=REGEX]        List extensions and their languages.
+  --show-os                 Print the path mode.
+  --explain=LANG            Show comment filters and extensions.
+  --write-lang-def=FILE     Export the language definitions.
+  --write-lang-def-incl-dup=FILE   Include ambiguous extensions.
+  --print-filter-stages     Show the source before and after filtering.
+  --force-lang=LANG[,EXT]   Set the language for all files or one extension.
+  --lang-no-ext=LANG        Set the language for files without an extension.
+  --script-lang=LANG,NAME   Map a shebang interpreter to a language.
+  --autoconf                Use the extension before .in for templates.
+  --read-lang-def=FILE      Add language definitions.
+  --force-lang-def=FILE     Use only the definitions in FILE.
+  --docstring-as-code       Count docstrings as code.
+  --strip-comments=EXT      Write filtered code to NAME.EXT.
+  --strip-code=EXT          Write comment lines to NAME.EXT.
+  --original-dir            Write stripped files beside the source.
+  --strip-str-comments      Ignore comment markers in strings.
+  --inline                  Also remove trailing line comments when stripping.
+  --syntax-aware            Use language-specific syntax. Include regions in JSON.
+
+Reports
+  --format FORMAT           Choose modern (default), cloc, json, csv, yaml, xml, sql or md.
+  --sql=FILE                Write SQL statements. Use - for standard output.
+  --sql-project=NAME        Set the project name in SQL.
+  --sql-append              Append inserts without creating tables.
+  --sql-style=STYLE         Choose Oracle or Named_Columns. Defaults to SQLite.
+  --json, --csv, --yaml     Choose a data format. Combine with --format cloc.
+  --xml, --md               Write XML or Markdown.
+  --xsl=FILE                Link the XML report to a stylesheet.
+  --by-file                 Report counts for each file.
+  --by-file-by-lang         Show files followed by a language summary.
+  --fmt=1..5                Use a numbered cloc table. 1 and 2 group by language,
+                            3 to 5 by file. 2, 4 and 5 include total lines.
+  --thousands-delimiter=C   Group digits in numbered tables. Alias --ksep.
+  --3                       Show third-generation language equivalents.
+  --percent                 Show each row as a percentage of the column total.
+  --by-percent=BASE         Use c, cm, cb, cmb or t as the denominator.
+  --summary-cutoff=METRIC:N Group small languages under Other.
+  --csv-delimiter=TEXT      Use a different CSV separator.
+  --sum-reports             Add counts from plain cloc reports or diff reports.
+  --sum-one                 Show the total for a single row.
+  --hide-rate               Omit timing information.
+  --found=FILE              List source candidates.
+  --categorized=FILE        List byte size, language and path before deduplication.
+  --unique=FILE             List unique source paths.
+  --counted=FILE            List the files in the count.
+  --ignored=FILE            List skipped paths and reasons.
+  --file-encoding=NAME      Encode output files, e.g. UTF-8 or UTF-16LE.
+  --out=FILE                Write the report to FILE. Alias --report-file.
+  --progress-rate=N         Show progress every N files in a terminal.
+  --show-errors             Report skipped files even in quiet mode.
+  -q, --quiet               Suppress progress messages.
+  -h, --help                Show common options and examples.
+  --help-all                List all options.
+  -v, --verbose[=N]         Show Git commands. Level 2 also lists filters.
+  --version                 Show the bcloc version.
+"
+
 priv struct Mapping {
     language: str,
     extension: str = "",
@@ -73,6 +211,329 @@ priv fn reserved_key(name: str) -> bool {
     name == "header" || name == "SUM" || name == "regions"
 }
 
+priv fn mapping(key: str, value: str) -> Mapping fails { Usage } {
+    let pos = value.find(",") ?? value.len()
+    if key == "--script-lang" && (pos == value.len() || pos == 0 || pos+1 == value.len()) {
+        fail Usage { message: "expected --script-lang=LANG,NAME" }
+    }
+    if pos == 0 || pos+1 == value.len() || reserved_key(value[0..pos]) {
+        fail Usage { message: "expected --force-lang=LANG[,EXT]" }
+    }
+    let language = canonical_language(value[0..pos].clone())
+    if language.is_empty() { language = value[0..pos].clone() }
+    if pos == value.len() { return Mapping { language } }
+    Mapping { language, extension: value[(pos+1)..value.len()].clone() }
+}
+
+priv fn select_format(mut fmt: Output, encoding: Encoding) fails { Usage } {
+    if fmt.encoding != .Text && fmt.encoding != encoding {
+        fail Usage { message: "choose one report format" }
+    }
+    fmt.encoding = encoding
+}
+
 priv fn append_list(mut values: Vec<str>, value: str) {
     for item in value.split(",") { values.push(item.clone()) }
+}
+
+priv fn option_error(key: str, supplied: bool = false) -> Usage {
+    if key == "--report-file" || key == "--ksep" || key == "--files-from" {
+        return Usage { message: "$key requires a value" }
+    }
+    let hint = ""
+    let best: u64 = 2
+    for line in FULL_HELP.lines() {
+        if !line.starts_with("  -") { continue }
+        for word in std.text.split_whitespace(line) {
+            if !word.starts_with("-") { break }
+            let end = std.text.find_byte_from(word, 0) { c => c == 61 || c == 44 || c == 91 } ?? word.len()
+            let flag = word[0..end].clone()
+            if flag == key {
+                if supplied { return Usage { message: "$key does not take a value" } }
+                return Usage { message: "$key requires a value" }
+            }
+            if key.len() <= flag.len()+2 && std.text.damerau_levenshtein(key, flag, best) is .Some(distance) {
+                if distance <= best { best = distance; hint = flag }
+            }
+        }
+    }
+    if !hint.is_empty() { return Usage { message: "unknown option $key. Did you mean $hint?" } }
+    Usage { message: "unknown option $key (see --help-all)" }
+}
+
+priv fn set_value(mut opts: Options, key: str, value: str) fails { Usage } {
+    if value.is_empty() && key != "--show-lang" && key != "--show-ext" { fail option_error(key) }
+    match key {
+        "--processes" | "--progress-rate" | "--timeout" | "--diff-timeout" => {
+            let n = std.num.parse_u64(value) catch { _ => fail Usage { message: "expected an integer for $key" } }
+            if n > 4294967295 { fail Usage { message: "value too large for $key" } }
+            match key {
+                "--processes" => opts.workers = if n == 0 { 1 } else { n },
+                "--progress-rate" => opts.progress = n,
+                "--timeout" => opts.timeout = n * 1000000000,
+                _ => opts.compare.diff_timeout = n * 1000000000,
+            }
+        },
+        "-v" | "--v" | "--verbose" => {
+            opts.verbosity = std.num.parse_u64(value) catch { _ => fail Usage { message: "expected a numeric verbosity level" } }
+        },
+        "--config" => opts.config = value.clone(),
+        "--diff-alignment" => { opts.diff = true; opts.compare.alignment = value.clone() },
+        "--diff-list-file" => { opts.diff = true; opts.compare.pair_list = value.clone() },
+        "--fmt" => {
+            opts.fmt.numbered = std.num.parse_u64(value) ?? 0
+            if opts.fmt.numbered < 1 || opts.fmt.numbered > 5 { fail Usage { message: "expected --fmt=1 to --fmt=5" } }
+        },
+        "--thousands-delimiter" | "--ksep" => opts.fmt.thousands = value.clone(),
+        "--by-percent" => opts.fmt.percent = percent_mode(value)?,
+        "--summary-cutoff" => opts.fmt.cutoff = .Some(cutoff(value)?),
+        "--csv-delimiter" => {
+            opts.fmt.delimiter = value.clone()
+            select_format(mut opts.fmt, .Csv)?
+        },
+        "--match-f" => opts.select.files.include.push(pattern(value)?),
+        "--not-match-f" => opts.select.files.exclude.push(pattern(value)?),
+        "--match-d" => opts.select.directories.include.push(pattern(value)?),
+        "--not-match-d" => {
+            let dir = if value.ends_with("/") { "${value[0..(value.len()-1)]}(/|$$)" } else { value.clone() }
+            opts.select.directories.exclude.push(pattern(dir)?)
+        },
+        "--include-content" => opts.select.include_content = .Some(ContentMatch { pattern: pattern(value)?, text: value.clone() }),
+        "--exclude-content" => opts.select.exclude_content = .Some(ContentMatch { pattern: pattern(value)?, text: value.clone() }),
+        "--exclude-list-file" => opts.select.exclude_lists.push(value.clone()),
+        "--ignore-regex" => opts.select.ignored.push(ignore_lines(value)?),
+        "--skip-leading" => skip_leading(mut opts.select, value)?,
+        "--max-file-size" => {
+            let size = std.num.parse_f64(value) ?? 0.0
+            if !(size > 0.0 && size < 17592186044416.0) {
+                fail Usage { message: "expected --max-file-size in megabytes" }
+            }
+            opts.select.max_bytes = (size * 1048576.0).to_u64()
+        },
+        "--encoding" => opts.source_charset = value.clone(),
+        "--file-encoding" => opts.fmt.charset = value.clone(),
+        "--exclude-dir" => append_list(mut opts.select.excluded, value),
+        "--exclude-ext" => append_list(mut opts.select.exclude_ext, value),
+        "--include-ext" => append_list(mut opts.select.include_ext, value),
+        "--exclude-lang" => append_list(mut opts.select.exclude_lang, value),
+        "--include-lang" => append_list(mut opts.select.include_lang, value),
+        "--vcs" | "--files-from" => opts.vcs = value.clone(),
+        "--sdir" => opts.scratch = value.clone(),
+        "--extract-with" => {
+            if !value.contains(">FILE<") { fail Usage { message: "--extract-with requires a >FILE< placeholder" } }
+            opts.extract = value.clone()
+        },
+        "--skip-archive" => opts.skip_archive = .Some(pattern("($value)$$")?),
+        "--xsl" => {
+            opts.fmt.xsl = value.clone()
+            select_format(mut opts.fmt, .Xml)?
+        },
+        "--list-file" => opts.lists.push(value.clone()),
+        "--force-lang" => opts.languages.force.push(mapping(key, value)?),
+        "--lang-no-ext" => opts.languages.no_ext = value.clone(),
+        "--script-lang" => {
+            let pair = mapping(key, value)?
+            opts.languages.scripts.insert(pair.extension, pair.language)
+        },
+        "--explain" => opts.catalogue = .Some(.Explain(value.clone())),
+        "--show-lang" => opts.catalogue = .Some(.Languages(value.clone())),
+        "--show-ext" => opts.catalogue = .Some(.Extensions(value.clone())),
+        "--write-lang-def" | "--write-lang-def-incl-dup" =>
+            opts.catalogue = .Some(.Export(value.clone(), key == "--write-lang-def-incl-dup")),
+        "--read-lang-def" | "--force-lang-def" => {
+            opts.languages.definition = value.clone()
+            opts.languages.only_custom = key == "--force-lang-def"
+        },
+        "--stdin-name" => opts.stdin_name = value.clone(),
+        "--format" => match value {
+            "cloc" | "modern" => opts.fmt.classic = value == "cloc",
+            "json" => select_format(mut opts.fmt, .Json)?,
+            "yaml" => select_format(mut opts.fmt, .Yaml)?,
+            "xml" => select_format(mut opts.fmt, .Xml)?,
+            "md" => select_format(mut opts.fmt, .Markdown)?,
+            "csv" => select_format(mut opts.fmt, .Csv)?,
+            "sql" => select_format(mut opts.fmt, .Sql)?,
+            _ => fail Usage { message: "expected --format modern, cloc, json, csv, yaml, xml, sql or md" },
+        },
+        "--strip-code" | "--strip-comments" => {
+            if opts.strip is .Some(_) { fail Usage { message: "choose either --strip-code or --strip-comments" } }
+            if value.contains("/") || value.contains("\\") { fail Usage { message: "expected a file extension for $key" } }
+            opts.strip = .Some(Strip { extension: value.clone(), comments_only: key == "--strip-code" })
+        },
+        "--sql" | "--out" | "--report-file" => {
+            if key == "--sql" { select_format(mut opts.fmt, .Sql)? }
+            if !opts.fmt.file.is_empty() && opts.fmt.file != value {
+                fail Usage { message: "choose one output destination" }
+            }
+            opts.fmt.file = value.clone()
+        },
+        "--sql-project" => opts.sql.project = value.clone(),
+        "--sql-style" => opts.sql.style = match std.text.ascii_lower_str(value) {
+            "named_columns" => SqlStyle.Named,
+            "oracle" => SqlStyle.Oracle,
+            "sqlite" => SqlStyle.SQLite,
+            _ => fail Usage { message: "expected --sql-style Oracle, Named_Columns or SQLite" },
+        },
+        "--found" => opts.inventory.found = value.clone(),
+        "--categorized" => opts.inventory.categorized = value.clone(),
+        "--unique" => opts.inventory.unique = value.clone(),
+        "--counted" => opts.inventory.counted = value.clone(),
+        "--ignored" => opts.inventory.ignored = value.clone(),
+        _ => fail option_error(key, true),
+    }
+}
+
+priv fn option_name(arg: str) -> str {
+    let name = std.text.ascii_lower_str(arg).replace("_", "-")
+    if name.len() > 2 && !name.starts_with("--") { return "-$name" }
+    name
+}
+
+priv fn configured_args(input: str, args: Vec<str>) -> Vec<str> {
+    let explicit: Map<str, bool> = Map.new()
+    for arg in args {
+        if arg == "--" { break }
+        if !arg.starts_with("-") { continue }
+        let end = arg.find("=") ?? arg.len()
+        explicit.insert(option_name(arg[0..end].clone()), true)
+    }
+    let merged: Vec<str> = []
+    for line in input.lines() {
+        let text = line.trim()
+        if text.is_empty() || text.starts_with("#") { continue }
+        let end = std.text.find_byte_from(text, 0) { c => c == 32 || c == 9 || c == 61 } ?? text.len()
+        let key = text[0..end].clone().replace("_", "-")
+        if !key.starts_with("-") { key = "--$key" }
+        key = option_name(key)
+        if explicit.contains(key) || key == "--config" { continue }
+        if end == text.len() { merged.push(key) }
+        else {
+            let value = text[(end+1)..text.len()].trim()
+            merged.push("$key=$value")
+        }
+    }
+    for arg in args { merged.push(arg.clone()) }
+    merged
+}
+
+priv fn parse(args: Vec<str>) -> Command fails { Usage } {
+    let paths: Vec<str> = []
+    let opts = Options {}
+    let show_os = false
+    let format = ""
+    let options = true
+    let i: u64 = 0
+    while i < args.len() {
+        let raw = args[i]
+        i += 1
+        if !options || raw == "-" || !raw.starts_with("-") {
+            paths.push(raw.clone())
+            continue
+        }
+        let split = raw.find("=") ?? raw.len()
+        let arg = option_name(raw[0..split].clone())
+        if split < raw.len() || arg == "--format" {
+            let value = if split < raw.len() { raw[(split+1)..raw.len()].clone() }
+                else if i < args.len() && !args[i].starts_with("-") { i += 1; args[i-1].clone() }
+                else { fail option_error(arg) }
+            if arg == "--format" {
+                if !format.is_empty() && format != value { fail Usage { message: "choose one --format value" } }
+                format = value.clone()
+            }
+            set_value(mut opts, arg, value)?
+            continue
+        }
+        match arg {
+            "--" => options = false,
+            "-h" | "--help" => return .Print(HELP),
+            "--help-all" => return .Print(FULL_HELP),
+            "--version" => return .Print("bcloc $VERSION\n"),
+            "--show-os" => show_os = true,
+            "--show-lang" | "--show-ext" => {
+                let filter = ""
+                if i < args.len() && !args[i].starts_with("-") {
+                    filter = args[i].clone()
+                    i += 1
+                }
+                set_value(mut opts, arg, filter)?
+            },
+            // Traversal never relies on link counts and Unix has no hidden attribute.
+            "--stat" | "--skip-win-hidden" => (),
+            "--no3" | "--html" => (),
+            "-v" | "--v" | "--verbose" => opts.verbosity = 1,
+            "--inline" => opts.remove_inline = true,
+            "-q" | "--quiet" => opts.quiet = true,
+            "--show-errors" => opts.show_errors = true,
+            "--include-submodules" => opts.submodules = true,
+            "--read-binary-files" => opts.read_binary = true,
+            "--use-sloccount" => opts.sloccount = true,
+            "--autoconf" => opts.languages.autoconf = true,
+            "--print-filter-stages" => opts.stages = true,
+            "--syntax-aware" => opts.languages.aware = true,
+            "--git" => opts.git = true,
+            "--diff" => opts.diff = true,
+            "--git-diff-all" | "--git-diff-rel" => {
+                opts.git = true
+                opts.diff = true
+                opts.compare.git_all = arg == "--git-diff-all"
+            },
+            "--count-and-diff" => { opts.diff = true; opts.compare.count_diff = true },
+            "--diff-list-files" => { opts.diff = true; opts.compare.list_diff = true },
+            "--ignore-whitespace" => opts.compare.ignore_space = true,
+            "--ignore-case" => opts.compare.ignore_case = true,
+            "--3" => opts.fmt.third = true,
+            "--percent" => opts.fmt.percent = .Columns,
+            "--json" | "--csv" | "--yaml" | "--xml" | "--md" => set_value(mut opts, "--format", arg[2..arg.len()].clone())?,
+            "--by-file" => opts.fmt.by_file = true,
+            "--by-file-by-lang" => { opts.fmt.by_file = true; opts.fmt.both = true },
+            "--hide-rate" => opts.fmt.hide_rate = true,
+            "--unix" => opts.windows = false,
+            "--windows" => opts.windows = true,
+            "--fullpath" => opts.select.fullpath = true,
+            "--follow-links" | "--follow-link" => opts.select.follow = true,
+            "--no-recurse" => opts.select.recurse = false,
+            "--ignore-case-ext" => opts.languages.fold_ext = true,
+            "--only-count-files" => opts.files_only = true,
+            "--skip-uniqueness" => opts.unique = false,
+            "--sql-append" => opts.sql.append = true,
+            "--original-dir" => opts.original_dir = true,
+            "--strip-str-comments" => opts.languages.strip_strings = true,
+            "--sum-reports" => opts.sum_reports = true,
+            "--sum-one" => opts.fmt.sum_one = true,
+            "--docstring-as-code" => opts.languages.doc_code = true,
+            "--no-autogen" => opts.select.no_autogen = true,
+            "--unicode" => opts.unicode = true,
+            _ => {
+                if i == args.len() || args[i].starts_with("--") {
+                    fail option_error(arg)
+                }
+                set_value(mut opts, arg, args[i])?
+                i += 1
+            },
+        }
+    }
+    if show_os { return .Print(if opts.windows { "Windows\n" } else { "UNIX\n" }) }
+    if opts.select.no_autogen && paths.len() == 1 && paths[0] == "list" {
+        return .Print(generated_names(opts.fmt.classic))
+    }
+    if !opts.vcs.is_empty() && (opts.git || opts.diff) {
+        fail Usage { message: "--vcs cannot be combined with --git or --diff" }
+    }
+    if opts.files_only && opts.strip is .Some(_) {
+        fail Usage { message: "stripping needs line counts, remove --only-count-files" }
+    }
+    if opts.fmt.third && opts.fmt.encoding == .Text { opts.fmt.classic = true }
+    if opts.fmt.numbered != 0 {
+        if opts.fmt.encoding != .Text { fail Usage { message: "--fmt only applies to text tables" } }
+        opts.fmt.both = false
+        opts.fmt.classic = true
+        opts.fmt.by_file = opts.fmt.numbered >= 3
+    }
+    if opts.fmt.encoding == .Sql {
+        opts.fmt.by_file = true
+    } else if opts.sql.append || !opts.sql.project.is_empty() || opts.sql.style != .SQLite {
+        fail Usage { message: "use --format sql or --sql=FILE with SQL options" }
+    }
+    if opts.fmt.file == "-" { opts.fmt.file = "" }
+    .Count(opts, paths)
 }

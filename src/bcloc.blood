@@ -1,3 +1,232 @@
 namespace bcloc
 
 priv const VERSION: str = "0.1.0"
+
+priv fn prepare(mut opts: Options, mut paths: Vec<str>) needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env } fails { Usage, std.sys.IoError } {
+    if !opts.source_charset.is_empty() { opts.temp = std.sys.temp_dir() }
+    if opts.progress != 0 && (opts.quiet || !std.sys.Stdio.is_tty(1) || opts.fmt.encoding != .Text) { opts.progress = 0 }
+    if !opts.scratch.is_empty() {
+        std.sys.Fs.make_dir_all(opts.scratch)?
+        opts.scratch = std.sys.Fs.resolve(opts.scratch)?
+    }
+    if opts.sloccount {
+        if std.sys.which("c_count", .BinaryOnly) is .None {
+            std.sys.Stdio.eprintln("c_count could not be found; ignoring --use-sloccount")
+            opts.sloccount = false
+        } else {
+            opts.compare.count_diff = false
+            opts.diff = false
+            opts.unicode = false
+            opts.strip = .None
+        }
+    }
+    if !opts.languages.no_ext.is_empty() { validate_language(opts.languages.no_ext, opts.languages)? }
+    for lang in opts.languages.scripts.values_view() { validate_language(lang, opts.languages)? }
+    if opts.skip_archive is .Some(matcher) {
+        paths.retain { path => !regex.is_match(matcher, path) }
+    }
+    for list in opts.select.exclude_lists {
+        for line in read_input(list)?.lines() {
+            if !line.is_empty() { opts.select.excluded_paths.push(std.path.normalize(line)) }
+        }
+    }
+    for list in opts.lists {
+        let input = read_input(list)?
+        for name in input.lines() { if !name.is_empty() { paths.push(name.clone()) } }
+    }
+    if opts.sum_reports {
+        if paths.is_empty() { fail Usage { message: "--sum-reports requires input reports" } }
+        return
+    }
+    if !opts.stdin_name.is_empty() && paths.is_empty() { paths.push("-") }
+    if opts.git && paths.is_empty() { fail Usage { message: "--git requires a revision" } }
+    if !opts.compare.pair_list.is_empty() {
+        if opts.git || opts.compare.list_diff || opts.compare.count_diff || !paths.is_empty() {
+            fail Usage { message: "--diff-list-file takes one list of file pairs" }
+        }
+        return
+    }
+    if opts.diff && paths.len() != 2 { fail Usage { message: "--diff requires two inputs" } }
+    if paths.is_empty() && opts.lists.is_empty() && opts.skip_archive is .None { paths.push(".") }
+    if opts.windows {
+        for path in mut paths { path = path.replace("\\", "/") }
+    }
+    if !opts.vcs.is_empty() {
+        if !paths.is_empty() { paths = tracked(paths, opts)? }
+    } else if !opts.git && paths.contains("-") && opts.stdin_name.is_empty() && opts.languages.force.is_empty() {
+        fail Usage { message: "use --stdin-name or --force-lang for standard input" }
+    }
+}
+
+priv enum Input {
+    Local(std.sys.FileKind),
+    Revision(str),
+    Stdin,
+    Missing,
+}
+
+// A real path wins over a branch with the same name. Resolve a revision
+// once and use its tree ID throughout a comparison, even if HEAD moves.
+priv fn locate(path: str, opts: Options) -> Input needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    if opts.vcs.is_empty() && path == "-" { return .Stdin }
+    let info = std.sys.Fs.stat(path) catch {
+        e => {
+            if e.kind != .NotFound { fail e }
+            if opts.vcs.is_empty() && opts.lists.is_empty() {
+                let tree = tree_id(path, opts) catch {
+                    err => { if opts.git { fail err }; "" },
+                }
+                if !tree.is_empty() { return .Revision(tree) }
+            }
+            if opts.fmt.classic || opts.show_errors { return .Missing }
+            fail e
+        },
+    }
+    .Local(info.kind)
+}
+
+priv fn scan_input(path: str, input: Input, opts: Options, mut scan: Scan) needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.tasks.Tasks, std.sys.Clock, std.sys.Env } fails { std.sys.IoError } {
+    let kind = match input {
+        .Local(kind) => kind,
+        .Revision(tree) => return revision(path, tree, opts, mut scan)?,
+        .Missing => {
+            if opts.show_errors { scan.errors.push("Unable to read:  $path") }
+            return
+        },
+        .Stdin => {
+            flush(mut scan, opts)?
+            let name = if opts.stdin_name.is_empty() { "STDIN" } else { opts.stdin_name.clone() }
+            if candidate(name, opts) { merge(mut scan, name.clone(), count_bytes(name, stdin_bytes()?, opts)?, opts) }
+            return
+        },
+    }
+    if opts.vcs.is_empty() && kind == .File && !opts.extract.is_empty() {
+        flush(mut scan, opts)?
+        extract_archive(path, opts, mut scan)?
+    } else if opts.vcs.is_empty() && kind == .File && archive_name(path) {
+        flush(mut scan, opts)?
+        archive(path, opts, mut scan)?
+    } else {
+        // cloc exempts files explicitly named on the command line from the size limit.
+        let limit = if opts.vcs.is_empty() && opts.lists.is_empty() { std.u64.MAX } else { opts.select.max_bytes }
+        visit(path.clone(), kind, limit, opts, mut scan)?
+    }
+}
+
+priv fn run(move opts: Options, move paths: Vec<str>) needs { std.sys.Env, std.sys.Process, std.tasks.Tasks, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { Usage, std.sys.IoError } {
+    if !opts.languages.definition.is_empty() {
+        let input = read_input(opts.languages.definition)?
+        if !definitions(input, opts.languages.only_custom, opts.remove_inline, mut opts.languages.custom) {
+            fail Usage { message: "invalid or unsupported language definition in ${opts.languages.definition}" }
+        }
+        for def in opts.languages.custom {
+            opts.fmt.factors.insert(def.name.clone(), def.scale)
+            for exe in def.scripts {
+                if !opts.languages.scripts.contains(exe) { opts.languages.scripts.insert(exe.clone(), def.name.clone()) }
+            }
+        }
+    }
+    if opts.catalogue is .Some(query) {
+        match query {
+            .Languages(filter) => std.sys.Stdio.write_out(list_languages(filter, opts))?,
+            .Extensions(filter) => std.sys.Stdio.write_out(list_extensions(filter, opts)?)?,
+            .Explain(name) => {
+                if explanation(name, opts.languages) is .Some(text) { std.sys.Stdio.write_out(text)? }
+                else { std.sys.Stdio.eprintln("Unknown language: $name\nUse --show-lang to list all defined languages.") }
+            },
+            .Export(path, ambiguous) => write_output(path, export_definitions(ambiguous, opts.languages), opts.fmt)?,
+        }
+        return
+    }
+    prepare(mut opts, mut paths)?
+    if opts.sum_reports { return sum_reports(paths, opts)? }
+    if opts.fmt.encoding == .Sql && opts.sql.project.is_empty() {
+        opts.sql.project = std.sys.Fs.resolve(".")?
+    }
+    if opts.fmt.xsl == "1" {
+        opts.fmt.xsl = if opts.diff { "cloc-diff.xsl" } else { "cloc.xsl" }
+        std.sys.write_text(opts.fmt.xsl, STYLESHEET)?
+        if opts.fmt.classic { std.sys.Stdio.write_out(", ${opts.fmt.xsl}")? }
+    }
+    let start = std.sys.Clock.now()
+    let scan = Scan { multiple: !opts.diff && paths.len() > 1 }
+    let out = if opts.diff {
+        let old = Scan {}
+        let pairs: Map<str, str> = Map.new()
+        if !opts.compare.pair_list.is_empty() {
+            scan_pairs(read_input(opts.compare.pair_list)?, opts, mut old, mut scan, mut pairs)?
+        } else if opts.compare.list_diff {
+            scan_list(read_input(paths[0])?, opts, mut old)?
+            scan_list(read_input(paths[1])?, opts, mut scan)?
+        } else {
+            let left = locate(paths[0], opts)?
+            let right = locate(paths[1], opts)?
+            if !opts.compare.git_all && !opts.compare.count_diff && left is .Revision(a) && right is .Revision(b) {
+                changed_files(a, b, opts, mut old, mut scan)?
+            } else {
+                scan_input(paths[0], left, opts, mut old)?
+                scan_input(paths[1], right, opts, mut scan)?
+            }
+        }
+        finish(mut old, opts)?
+        finish(mut scan, opts)?
+        if opts.compare.count_diff {
+            let left = std.path.file_name(paths[0]) ?? "old"
+            let right = std.path.file_name(paths[1]) ?? "new"
+            let base = opts.fmt.file.clone()
+            let ns = std.sys.Clock.now() - start
+            count_side(old, opts.fmt, left, ns)?
+            count_side(scan, opts.fmt, right, ns)?
+            if base.is_empty() { std.sys.Stdio.write_out("diff $left $right::\n")? }
+            else { opts.fmt.file = "$base.diff.$left.$right" }
+        }
+        let alignment = FilePairs {}
+        let result = comparison(old, scan, pairs, opts, start, mut alignment)
+        print_errors(alignment.errors)?
+        if !opts.compare.alignment.is_empty() { write_output(opts.compare.alignment, pair_list(mut alignment), opts.fmt)? }
+        result
+    } else {
+        for path in paths { scan_input(path, locate(path, opts)?, opts, mut scan)? }
+        finish(mut scan, opts)?
+        let elapsed = std.sys.Clock.now() - start
+        if opts.fmt.encoding == .Sql { sql_report(scan.files, [], opts, elapsed) }
+        else { report(scan.files, opts.fmt, elapsed) }
+    }
+    if opts.fmt.file.is_empty() { std.sys.Stdio.write_out(out)? }
+    else if opts.sql.append { append_sql(opts.fmt.file, out)? }
+    else if opts.fmt.encoding == .Sql { std.sys.write_text(opts.fmt.file, out)? }
+    else { write_output(opts.fmt.file, out, opts.fmt)? }
+}
+
+priv fn execute() needs { std.sys.Env, std.sys.Process, std.tasks.Tasks, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { Usage, std.sys.IoError } {
+    let args = std.os.args()
+    let command = parse(args)?
+    if command is .Count(opts, _) {
+        let config = opts.config.clone()
+        if config.is_empty() && opts.fmt.classic && std.sys.Env.var_non_empty("HOME") is .Some(home) {
+            let path = std.path.join(home, ".config/cloc/options.txt")
+            if std.sys.Fs.exists(path) ?? false { config = path }
+        }
+        if !config.is_empty() { command = parse(configured_args(read_input(config)?, args))? }
+    }
+    match move command {
+        .Print(text) => std.sys.Stdio.write_out(text)?,
+        .Count(opts, paths) => run(move opts, move paths)?,
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        execute() catch {
+            Usage { message } => {
+                std.sys.Stdio.eprintln("bcloc: $message")
+                return 2
+            },
+            std.sys.IoError { path, .. } => {
+                std.sys.Stdio.eprintln("bcloc: I/O error: $path")
+                return 1
+            },
+        }
+        0
+    }
+}
