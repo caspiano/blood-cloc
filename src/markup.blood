@@ -1,0 +1,87 @@
+namespace bcloc
+
+priv fn section(mut body: str, language: str, embedded: bool, mut total: Counts, mut trace: Trace) {
+    if body.is_empty() { return }
+    let rules = syntax(language)
+    if language == "HTML" { rules.quotes = "\"'" }
+    if language == "SCSS" { rules = syntax("JavaScript") }
+    rules.aware = language.clone()
+    let n = stateful(body, rules, mut trace)
+    total.comment += n.comment
+    total.code += n.code
+    total.blank += n.blank
+    if embedded {
+        for i in 0..trace.regions.len() {
+            if trace.regions[i].language == language {
+                add(mut trace.regions[i].counts, n)
+                body = ""
+                return
+            }
+        }
+        trace.regions.push(Region { language: language.clone(), counts: n })
+    }
+    body = ""
+}
+
+priv fn block_language(tag: str) -> str {
+    let clean = tag.replace("'", "\"")
+    if clean.starts_with("<style") {
+        if clean.contains("\"scss\"") || clean.contains("text/scss") { return "SCSS" }
+        return "CSS"
+    }
+    if clean.contains("\"ts\"") || clean.contains("typescript") { return "TypeScript" }
+    "JavaScript"
+}
+
+// Delimiter lines stay in the host. Only full lines inside a script or
+// style section contribute to its region, including blank lines.
+priv fn markup(s: str, lang: str, mut trace: Trace) -> Counts {
+    let total = Counts { files: 1 }
+    let php = lang == "PHP"
+    let inside = false
+    let tag = ""
+    let child = ""
+    let close = ""
+    let body = ""
+    for line in s.lines() {
+        let t = std.text.ascii_lower_str(line.trim())
+        if !child.is_empty() {
+            if !t.contains(close) {
+                body.push(line)
+                body.push("\n")
+                continue
+            }
+            section(mut body, child, true, mut total, mut trace)
+            child = ""
+        }
+        if php && !inside && t.starts_with("<?") {
+            section(mut body, "HTML", true, mut total, mut trace)
+            inside = true
+        }
+        body.push(line)
+        body.push("\n")
+        if inside {
+            if t.ends_with("?>") {
+                section(mut body, "PHP", false, mut total, mut trace)
+                inside = false
+            }
+            continue
+        }
+        if t.starts_with("<script") || t.starts_with("<style") || !tag.is_empty() {
+            tag.push(t)
+            if t.contains(">") {
+                let end = if tag.starts_with("<style") { "</style" } else { "</script" }
+                if t.ends_with(">") && !tag.contains(end) && !t.ends_with("/>") {
+                    section(mut body, "HTML", php, mut total, mut trace)
+                    child = block_language(tag)
+                    close = end
+                }
+                tag = ""
+            } else { tag.push(" ") }
+        }
+    }
+    if !child.is_empty() { section(mut body, child, true, mut total, mut trace) }
+    else if inside { section(mut body, "PHP", false, mut total, mut trace) }
+    else { section(mut body, "HTML", php, mut total, mut trace) }
+    total
+}

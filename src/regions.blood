@@ -1,0 +1,352 @@
+namespace bcloc
+
+// Count the physical lines of the notebook, including metadata and output.
+// Only non-comment entries in a code cell's source array contribute code.
+priv fn notebook(s: str, mut trace: Trace) -> Counts {
+    let n = Counts { files: 1 }
+    let cell = false
+    let source = false
+    for line in s.lines() {
+        let t = line.trim()
+        if t.is_empty() { record(mut n, mut trace, .Blank); continue }
+        if t.starts_with("\"cell_type\"") {
+            cell = t.contains("\"code\"")
+            source = false
+        } else if cell && t.starts_with("\"source\"") && t.ends_with("[") {
+            source = true
+        } else if source && t.starts_with("]") {
+            source = false
+            cell = false
+        } else if source && t.starts_with("\"") {
+            let body = t[1..t.len()].trim()
+            if !body.starts_with("#") && body != "\\n\"," && body != "\\n\"" {
+                record(mut n, mut trace, .Code)
+                continue
+            }
+        }
+        record(mut n, mut trace, .Comment)
+    }
+    n
+}
+
+priv fn indented(s: str, lang: str, mut trace: Trace) -> Counts {
+    let n = Counts { files: 1 }
+    let depth = std.u64.MAX
+    for line in s.lines() {
+        let text = line.trim()
+        if text.is_empty() { record(mut n, mut trace, .Blank); continue }
+        let indent: u64 = 0
+        while indent < line.len() && (line.byte(indent) == 32 || line.byte(indent) == 9) { indent += 1 }
+        if indent > depth { record(mut n, mut trace, .Comment); continue }
+        depth = std.u64.MAX
+        let comment = match lang {
+            "DIET" | "Pug" => text.starts_with("//"),
+            "Haml" => text.starts_with("/") || text.starts_with("-#"),
+            "Slim" => text.starts_with("/"),
+            _ => line.starts_with(".."),
+        }
+        if comment {
+            if lang != "Haml" || text == "/" || text == "-#" { depth = indent }
+            record(mut n, mut trace, .Comment)
+        } else { record(mut n, mut trace, .Code) }
+    }
+    n
+}
+
+priv fn literate(s: str, lang: str, aware: bool, mut trace: Trace) -> Counts {
+    let n = Counts { files: 1 }
+    let active = false
+    let heading = false
+    let header = (lang == "Visual Basic" || lang == "VBA") && (s.starts_with("Attribute VB_Name") || s.contains("\nAttribute VB_Name"))
+    for line in s.lines() {
+        let t = line.trim()
+        if t.is_empty() { record(mut n, mut trace, .Blank); continue }
+        let comment = false
+        if lang == "Hare" { comment = t.contains("//") }
+        else if lang == "DOS Batch" {
+            let lower = std.text.ascii_lower_str(t)
+            comment = t.starts_with("::") || (lower.starts_with("rem") && (!aware || t.len() == 3 || t.byte(3) <= 32 || t.byte(3) == 46 || t.byte(3) == 61))
+        } else if lang == "COBOL" {
+            if line.len() >= 7 && line.byte(6) == 47 { record(mut n, mut trace, .Blank); continue }
+            if line.len() >= 6 && line.byte(0) >= 48 && line.byte(0) <= 57 && t.len() <= 6 { record(mut n, mut trace, .Blank); continue }
+            if line.contains("SOURCEFORMAT") && line.contains("FREE") { active = true }
+            comment = if active { t.starts_with("*") } else { line.starts_with("*") || (line.len() > 6 && line.byte(6) == 42) }
+        } else if lang == "diff" {
+            comment = line.starts_with("---") || line.starts_with("+++") || line.starts_with("#") || line.byte(0) <= 32
+        } else if lang == "Brainfuck" {
+            comment = true
+            for j in 0..t.len() {
+                let c = t.byte(j)
+                if c == 43 || c == 44 || c == 45 || c == 46 || c == 60 || c == 62 || c == 91 || c == 93 { comment = false; break }
+            }
+        } else if lang == "JCL" {
+            if t == "//" { active = true }
+            comment = active || t.starts_with("//*")
+        } else if lang == "RobotFramework" {
+            comment = t.starts_with("#") || t.starts_with("Comment") || t.starts_with("[Documentation]") || t.starts_with("[Tags]") || t == "*** Settings ***" || t == "*** Variables ***" || t == "*** Keywords ***" || t == "*** Test Cases ***"
+        } else if lang == "BrightScript" {
+            comment = t.starts_with("'") || std.text.ascii_lower_str(t).starts_with("rem ")
+        } else if lang == "Rmd" {
+            comment = !active || t.starts_with("#") || t.starts_with("```")
+            if t.starts_with("```") { active = !active && t.starts_with("```{") }
+        } else if lang == "Org Mode" {
+            if t.starts_with("* ") { active = t.starts_with("* COMMENT ") }
+            if t == "#+begin_comment" || t == "#+BEGIN_COMMENT" { active = true }
+            comment = active || t.starts_with("# ") || t.starts_with("#\t")
+            if t == "#+end_comment" || t == "#+END_COMMENT" { active = false }
+        } else if lang == "Raku" || lang == "Ruby" {
+            if line.starts_with("=begin") { active = true }
+            if lang == "Raku" && line.starts_with("=head1") { heading = true }
+            comment = active || heading || t.starts_with("#")
+            if line.starts_with("=end") { active = false }
+            if line.starts_with("=cut") { heading = false }
+        } else {
+            if t.starts_with("Attribute VB_Name") { header = false }
+            comment = header || t.starts_with("Attribute ") || t.starts_with("'")
+        }
+        if comment { record(mut n, mut trace, .Comment) } else { record(mut n, mut trace, .Code) }
+    }
+    n
+}
+
+// Preserve line boundaries while mapping host-language markers to a syntax
+// understood by the stateful scanner.
+priv fn embedded(s: str, lang: str, rules: Syntax, no_autogen: bool, mut trace: Trace) -> Counts {
+    let out = ""
+    let active = false
+    let close = ""
+    let block_end = lang == "Civet" && s.contains("*/")
+    for line in s.lines() {
+        let t = line.trim()
+        let text = t.clone()
+        if lang == "Assembly" {
+            if !line.contains("*/") && (line.starts_with("*") || t.starts_with("#") || t.starts_with("@") || t.starts_with("!") || t.starts_with("|") || t.starts_with("--")) { text = ";" }
+        } else if lang == "xBase" || lang == "xBase Header" || lang == "Harbour" {
+            if t.starts_with("*") || t.starts_with("&&") || t == "NOTE" || t.starts_with("NOTE ") || t.starts_with("note ") || t.starts_with("Note ") { text = "//" }
+        } else if lang == "Imba" && (t == "#" || t.starts_with("#\t")) { text = "# " }
+        else if lang == "X++" && t.starts_with("#") {
+            text = t[1..t.len()].clone()
+        } else if lang == "Windows Message File" && t.starts_with(";") {
+            let body = t[1..t.len()].trim()
+            if body.is_empty() || body.starts_with("//") { text = ";//" }
+            else if body.starts_with("/*") { text = body.clone() }
+        } else if lang == "Civet" && t.starts_with("//") {
+            let block = t.find("/*") ?? t.len()
+            if block < t.len() && block_end { text = "code${t[block..t.len()]}" }
+            else if !line.starts_with("///") && t.starts_with("///") { text = "code" }
+        }
+        else if lang == "SurrealQL" && t.starts_with("#") { text = "//" }
+        else if lang == "Elixir" || lang == "Elixir Script" {
+            if !close.is_empty() {
+                if t.contains(close) { text = "*/"; close = "" }
+            } else if t.starts_with("@doc ") || t.starts_with("@moduledoc ") {
+                if t.contains("\"\"\"") { close = "\"\"\"" }
+                else if t.contains("'''") { close = "'''" }
+                if !close.is_empty() {
+                    let pos = t.find(close) ?? 0
+                    if t[(pos + 3)..t.len()].contains(close) { close = ""; text = "#" }
+                    else { text = "/*" }
+                }
+            }
+        } else if lang == "TLA+" {
+            if no_autogen && t.starts_with("\\* BEGIN TRANSLATION") { active = true }
+            if active && !t.is_empty() { text = "\\*" }
+            if t.starts_with("\\* END TRANSLATION") { active = false }
+            if t.starts_with("--algorithm ") || t.starts_with("--fair algorithm ") { text = "*) $t"; close = "*)" }
+            else if !close.is_empty() && t == "*)" { text = "\\*"; close = "" }
+        } else if lang == "PHP" {
+            if !close.is_empty() {
+                // cloc filters hash comments before it scans PHP strings.
+                if !t.is_empty() && !t.starts_with("#") { text = "string" }
+                if t == close || t.starts_with("$close;") { close = "" }
+            } else if t.contains("<<<") {
+                let pos = t.find("<<<") ?? 0
+                let label = t[(pos+3)..t.len()].trim()
+                close = label.replace("'", "").replace("\"", "")
+            }
+        }
+        out.push(text)
+        out.push("\n")
+    }
+    stateful(out, rules, mut trace)
+}
+
+priv fn scan_language(s: str, lang: str, rules: Syntax, no_autogen: bool, mut trace: Trace) -> Counts {
+    match lang {
+        "Forth" => forth(s, mut trace),
+        "Jupyter Notebook" => notebook(s, mut trace),
+        _ if rules.strip_strings && rules.paired && rules.open == "/*" => stateful(mask_comments(s, lang), rules, mut trace),
+        "D" if rules.paired && s.contains("/+") => stateful(general_filter(s, rules), Syntax { lf_only: rules.lf_only, line: "//", open: "/*", close: "*/", paired: true, quotes: "" }, mut trace),
+        "Haskell" | "DAML" if !rules.nested => stateful(general_filter(s, rules), Syntax { lf_only: rules.lf_only, line: "--" }, mut trace),
+        "PlantUML" if !rules.strip_strings => stateful(general_filter(s, rules), Syntax { lf_only: rules.lf_only, line: "'" }, mut trace),
+        "Lua" if !rules.strip_strings && s.contains("--[[") && !s.contains("--[=") => stateful(general_filter(s, rules), Syntax { lf_only: rules.lf_only, line: "--" }, mut trace),
+        "Julia" => stateful(general_filter(s, rules), Syntax { lf_only: rules.lf_only, line: "#", filter_docs: rules.docstrings }, mut trace),
+
+        "Haml" => indented(s.replace("<!--", "-#"), lang, mut trace),
+        "ECPP" => stateful(s.replace("<!--", "<#").replace("-->", "#>"), rules, mut trace),
+        "ASP.NET" => stateful(s.replace("/*", "<%--").replace("*/", "--%>"), rules, mut trace),
+        "Slim" | "DIET" | "Pug" | "reStructuredText" => indented(s, lang, mut trace),
+        "Hare" | "diff" | "COBOL" | "DOS Batch" | "JCL" | "BrightScript" | "RobotFramework" | "Brainfuck" | "Rmd" | "Org Mode" | "VBA" | "Visual Basic" | "Raku" => literate(s, lang, false, mut trace),
+        "Lua" | "Luau" if s.contains("--[=") => bracket_comments(s, "--", mut trace),
+
+        "Civet" if s.contains("civet coffeeComment") || s.contains("civet coffeeCompat") => stateful(s, Syntax { lf_only: rules.lf_only, line: "#", open: "###", close: "###" }, mut trace),
+        "Civet" => embedded(s, lang, Syntax { lf_only: rules.lf_only, line: "//", open: "/*", close: "*/", other_open: "###", other_close: "###" }, false, mut trace),
+        "Specman e" | "Astro" => joined_comments(s, lang == "Specman e", rules, mut trace),
+        "Titanium Style Sheet" => titanium(s, mut trace),
+        "PHP" if s.contains("<<<") => embedded(s, lang, rules, false, mut trace),
+        "Lisp" if s.contains("#|") => lisp(s, mut trace),
+        "C3" => c3(s, rules, mut trace),
+        "Ruby" if s.contains("=begin") => literate(s, lang, false, mut trace),
+        "Glimmer JavaScript" | "Glimmer TypeScript" => stateful(s.replace("<!--", "/*").replace("-->", "*/"), rules, mut trace),
+        "Razor" => stateful(s.replace("@*", "/*").replace("*@", "*/"), rules, mut trace),
+        "xBase" | "xBase Header" | "Harbour" => embedded(s, lang, Syntax { lf_only: rules.lf_only, line: "//", open: "/*", close: "*/", paired: true, quotes: "" }, false, mut trace),
+        "Imba" | "Assembly" | "Elixir" | "Elixir Script" | "Windows Message File" | "X++"
+        | "TLA+" | "SurrealQL" => embedded(s, lang, rules, no_autogen, mut trace),
+        _ => count_lines(s, rules, mut trace),
+    }
+}
+
+// Long comments close only at a bracket with the same number of equals signs.
+priv fn bracket_comments(s: str, marker: str, mut trace: Trace) -> Counts {
+    let n = Counts { files: 1 }
+    let close = ""
+    for line in s.lines() {
+        let t = line.trim()
+        if t.is_empty() { record(mut n, mut trace, .Blank); continue }
+        let code = false
+        let i: u64 = 0
+        while i < line.len() {
+            if !close.is_empty() {
+                if at(line, i, close) { i += close.len(); close = "" }
+                else { i += 1 }
+            } else if at(line, i, marker) {
+                i += marker.len()
+                if i == line.len() || line.byte(i) != 91 { break }
+                i += 1
+                let start = i
+                while i < line.len() && line.byte(i) == 61 { i += 1 }
+                if i == line.len() || line.byte(i) != 91 { break }
+                close = "]${line[start..i]}]"
+                i += 1
+            } else {
+                if line.byte(i) > 32 { code = true }
+                i += 1
+            }
+        }
+        if code { record(mut n, mut trace, .Code) } else { record(mut n, mut trace, .Comment) }
+    }
+    n
+}
+
+// cloc processes whole-line semicolon comments first, then removes complete
+// inline pairs before it checks a multi-line Lisp block for its end marker.
+priv fn lisp(s: str, mut trace: Trace) -> Counts {
+    let n = Counts { files: 1 }
+    let block = false
+    for line in s.lines() {
+        if line.trim().is_empty() { record(mut n, mut trace, .Blank); continue }
+        if line.trim().starts_with(";") { record(mut n, mut trace, .Comment); continue }
+        let rest = without_pairs(line, "#|", "|#")
+        if block {
+            if rest.contains("|#") {
+                let end = rest.find("|#") ?? 0
+                block = false
+                rest = rest[(end+2)..rest.len()].clone()
+            } else { record(mut n, mut trace, .Comment); continue }
+        }
+        if rest.contains("#|") {
+            let start = rest.find("#|") ?? 0
+            block = true
+            rest = rest[0..start].clone()
+        }
+        if rest.trim().is_empty() { record(mut n, mut trace, .Comment) } else { record(mut n, mut trace, .Code) }
+    }
+    n
+}
+
+// In the cloc C3 filter order, block delimiters on continuation lines
+// take precedence over trailing // comments. Full-line // comments go first.
+priv fn c3(s: str, rules: Syntax, mut trace: Trace) -> Counts {
+    let out = ""
+    for line in s.lines() {
+        if line.trim().starts_with("//") { out.push("//") }
+        else if line.contains("/*") && line.contains("//") {
+            out.push(line.replace("//", "  "))
+        } else { out.push(line) }
+        out.push("\n")
+    }
+    let plain = rules.clone()
+    plain.quotes = "\"'"
+    stateful(general_filter(out, Syntax { open: "<*", close: "*>", line: "//" }), plain, mut trace)
+}
+
+// After the HTML or prose filter there is just one separator between
+// lines. A trailing // consumes it, combining two code fragments.
+priv fn joined_comments(s: str, specman: bool, rules: Syntax, mut trace: Trace) -> Counts {
+    let out = ""
+    let prefix = specman
+    let joined = false
+    let start: u64 = 0
+    for line in s.lines() {
+        if line.trim().is_empty() { out.push("\n"); continue }
+        let pos = line.find("//") ?? line.len()
+        if !joined { start = out.len() }
+        if prefix { out.push("'>"); prefix = false }
+        if joined { out.push("//") }
+        else { out.push(line[0..pos]) }
+        if pos < line.len() {
+            joined = joined || !out[start..out.len()].trim().is_empty()
+            if !joined { out.push("//") }
+        } else { joined = false }
+        out.push("\n")
+    }
+    if specman && joined {
+        // The last joined line contains the synthetic closing delimiter.
+        out = "${out[0..start]}//${out[start..out.len()]}"
+    }
+    stateful(out, rules, mut trace)
+}
+
+priv fn titanium(s: str, mut trace: Trace) -> Counts {
+    let n = Counts { files: 1 }
+    let block = false
+    for line in s.lines() {
+        let t = line.trim()
+        if t.is_empty() { record(mut n, mut trace, .Blank); continue }
+        if t.starts_with("//") { record(mut n, mut trace, .Comment); continue }
+        let code = false
+        for i in 0..t.len() {
+            if block {
+                if t.byte(i) == 47 && i > 0 && t.byte(i-1) != 47 { block = false }
+            } else if t.byte(i) == 47 && i+1 < t.len() && t.byte(i+1) != 47 {
+                block = true
+            } else if t.byte(i) > 32 { code = true }
+        }
+        record(mut n, mut trace, if code { .Code } else { .Comment })
+    }
+    n
+}
+
+// The Forth filter only opens a comment at a whitespace-delimited "(".
+priv fn forth(s: str, mut trace: Trace) -> Counts {
+    let out = ""
+    let active = false
+    for line in s.lines() {
+        if line.trim().starts_with("\\") { out.push("//\n"); continue }
+        let text = without_pairs(line.replace("\t", " "), " ( ", ")")
+        if active && text.contains(")") {
+            let end = text.find(")") ?? 0
+            text = "${text[0..end]}*/${text[(end+1)..text.len()]}"
+            active = false
+        }
+        if !active && text.contains(" ( ") {
+            let start = text.find(" ( ") ?? 0
+            text = "${text[0..start]}/*${text[(start+3)..text.len()]}"
+            active = true
+        }
+        if text.trim().is_empty() && !line.trim().is_empty() { out.push("//") }
+        else { out.push(text) }
+        out.push("\n")
+    }
+    stateful(out, Syntax { line: "//", open: "/*", close: "*/", quotes: "", paired: true, lf_only: true }, mut trace)
+}
