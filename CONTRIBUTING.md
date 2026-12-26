@@ -53,7 +53,7 @@ The [language detector](src/language.blood) uses file names, extensions, file co
 - The scanner skips empty files, nonregular files, unknown languages and binary data. It replaces invalid UTF-8 after the binary check. Use `--unicode` for UTF-16 files with a byte-order mark.
 - A directory scan skips files over 100 MiB by default. `--max-file-size` changes the limit. An explicit file argument bypasses this limit.
 - The scanner follows links to files. Use `--follow-links` to follow directory links. It skips cycles and broken links.
-- By default, the scanner skips `.git`, `.hg`, `.svn`, `.bzr`, `.cvs`, `.snapshot`, `.metadata_cache` and `.venv`. Use `--exclude-dir` to add names.
+- By default, the scanner respects `.gitignore` files (including ancestor `.gitignore` files up to `.git`) and skips `.git`, `.hg`, `.svn`, `.bzr`, `.cvs`, `.snapshot`, `.metadata_cache` and `.venv`. Use `--no-ignore` to disable `.gitignore` filtering (disabled automatically under `--format cloc`), and `--exclude-dir` to add directory names.
 - Duplicate files count once. The scanner hashes the original bytes and compares the source text on a hash match. The last matching path in lexical order wins. Use `--skip-uniqueness` to count each copy.
 
 `--format cloc` uses cloc 2.10 report headings and version fields. `bcloc --version` always reports the installed bcloc version. The default table sorts equal code counts by name. Use `--sum-one` to show a total for a single row.

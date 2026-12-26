@@ -58,6 +58,7 @@ Run `bcloc` to scan the current directory, or pass files and directories to limi
 | Compare two archives | `bcloc --diff old.tar.gz new.zip` |
 | Save counts by file | `bcloc --by-file --json --hide-rate --out=counts.json src` |
 | Skip generated directories | `bcloc --exclude-dir=vendor,build,target .` |
+| Include `.gitignore`d files | `bcloc --no-ignore .` |
 | Count `.inc` files as C | `bcloc --force-lang=C,inc src` |
 | List Python extensions | `bcloc --show-lang=Python` |
 | Read standard input | `bcloc --stdin-name=app.py - < app.py` |
