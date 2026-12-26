@@ -35,8 +35,324 @@ priv fn quote(s: str) -> str {
     out.to_str() ?? ""
 }
 
+priv fn csv_name(s: str, fmt: Output) -> str {
+    if !s.contains(fmt.delimiter) && !s.contains("\"") && !s.contains("\n") && !s.contains("\r") { return s.clone() }
+    let escaped = s.replace("\"", "\"\"")
+    "\"$escaped\""
+}
+
+priv fn header(fmt: Output, n: Counts, ns: u64, diff: bool) -> str {
+    let url = if fmt.classic { "github.com/AlDanial/cloc" } else { "bcloc" }
+    let version = if fmt.classic { "2.10" } else { VERSION }
+    let lines = n.blank + n.comment + n.code
+    let elapsed = if ns == 0 { 0.000000001 } else { ns.to_f64() / 1000000000.0 }
+    // cloc 2.10 uses a one-millisecond fallback for --fmt with --hide-rate.
+    if fmt.numbered != 0 && fmt.hide_rate { elapsed = 0.001 }
+    let fps = n.files.to_f64() / elapsed
+    let lps = lines.to_f64() / elapsed
+    if fmt.encoding == .Xml {
+        let root = if diff { "diff_results" } else { "results" }
+        let out = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+        if !fmt.xsl.is_empty() {
+            out.push("\n<?xml-stylesheet type=\"text/xsl\" href=\"${xml_escape(fmt.xsl)}\"?>")
+        }
+        out.push("<$root>\n<header>\n")
+        out.push("  <cloc_url>$url</cloc_url>\n  <cloc_version>$version</cloc_version>\n")
+        if !fmt.hide_rate { out.push("  <elapsed_seconds>${std.text.fmt_f64_fixed(elapsed, 9)}</elapsed_seconds>\n") }
+        out.push("  <n_files>${n.files}</n_files>\n  <n_lines>$lines</n_lines>\n")
+        if !fmt.hide_rate {
+            out.push("  <files_per_second>${std.text.fmt_f64_fixed(fps, 6)}</files_per_second>\n")
+            out.push("  <lines_per_second>${std.text.fmt_f64_fixed(lps, 6)}</lines_per_second>\n")
+        }
+        if !fmt.file.is_empty() { out.push("  <report_file>${xml_escape(fmt.file)}</report_file>\n") }
+        out.push("</header>\n")
+        return out
+    }
+    if fmt.encoding == .Json || fmt.encoding == .Yaml {
+        let out = if fmt.encoding == .Json { "{\"header\" : {\n" } else { "---\n# $url\nheader : \n" }
+        let sep = if fmt.encoding == .Json { ",\n" } else { "\n" }
+        if fmt.encoding == .Json {
+            out.push("  \"cloc_url\"           : \"$url\",\n  \"cloc_version\"       : \"$version\"")
+        } else {
+            out.push("  cloc_url           : $url\n  cloc_version       : $version")
+        }
+        let q = if fmt.encoding == .Json { "\"" } else { "" }
+        if !fmt.hide_rate {
+            out.push("$sep  ${q}elapsed_seconds$q    : ${std.text.fmt_f64_fixed(elapsed, 9)}")
+        }
+        out.push("$sep  ${q}n_files$q            : ${n.files}$sep  ${q}n_lines$q            : $lines")
+        if !fmt.hide_rate {
+            out.push("$sep  ${q}files_per_second$q   : ${std.text.fmt_f64_fixed(fps, 6)}")
+            out.push("$sep  ${q}lines_per_second$q   : ${std.text.fmt_f64_fixed(lps, 6)}")
+        }
+        if !fmt.file.is_empty() {
+            let file = if fmt.encoding == .Json { quote(fmt.file) } else { fmt.file.clone() }
+            out.push("$sep  ${q}report_file$q        : $file")
+        }
+        out.push(if fmt.encoding == .Json { "},\n" } else { "\n" })
+        return out
+    }
+    let out = "$url v $version"
+    if !fmt.hide_rate || fmt.numbered != 0 {
+        let comma = if fmt.encoding == .Csv { "" } else { "," }
+        if fmt.numbered == 0 { out.push(" ") }
+        out.push(" T=${std.text.fmt_f64_fixed(elapsed, 2)} s (${std.text.fmt_f64_fixed(fps, 1)} files/s$comma ${std.text.fmt_f64_fixed(lps, 1)} lines/s)")
+    }
+    if fmt.encoding == .Markdown {
+        let title = if fmt.classic { "cloc" } else { "bcloc" }
+        return "$title|$out\n--- | ---\n\n"
+    }
+    if fmt.encoding == .Csv {
+        let start = if fmt.by_file { "language,filename" } else { "files,language" }
+        let extra = if fmt.third { "scale,3rd gen. equiv," } else { "" }
+        let labels = "$start,blank,comment,code,$extra".replace(",", fmt.delimiter)
+        return "$labels\"$out\"\n"
+    }
+    out.push("\n")
+    out
+}
+
+priv fn render(mut out: str, row: Row, total: Counts, fmt: Output, sum: bool) {
+    let n = row.counts
+    let raw = sum && fmt.encoding != .Csv && fmt.percent != .Columns
+    let v = values(n, total, if raw { .None } else { fmt.percent }, sum)
+    let suffix = if !sum && fmt.percent != .None { "_pct" } else { "" }
+    if fmt.encoding == .Json {
+        if sum { out.push("\"SUM\": {\n") }
+        else { out.push("${quote(row.label)} :{\n") }
+        if !sum && !fmt.by_file { out.push("  \"nFiles\": ${n.files},\n") }
+        out.push("  \"blank$suffix\": ${v[1]},\n  \"comment$suffix\": ${v[2]},\n  \"code$suffix\": ${v[3]}")
+        if sum { out.push(",\n  \"nFiles\": ${n.files}") }
+        else if fmt.by_file { out.push(",\n  \"language\": ${quote(row.language)}") }
+        if fmt.third {
+            let numbers = scale_values(row.scale, sum)
+            out.push(",\n  \"scaled\": ${numbers[1]},\n  \"factor\": ${numbers[0]}")
+        }
+        if sum {
+            out.push("} }")
+            if !fmt.both { out.push("\n") }
+        } else { out.push("},\n") }
+    } else if fmt.encoding == .Yaml {
+        if sum { out.push("SUM: \n") }
+        else {
+            let name = row.label.replace("'", if fmt.classic { "0x27" } else { "''" })
+            out.push("'$name' :\n")
+            if !fmt.by_file { out.push("  nFiles: ${n.files}\n") }
+        }
+        out.push("  blank$suffix: ${v[1]}\n  comment$suffix: ${v[2]}\n  code$suffix: ${v[3]}\n")
+        if sum { out.push("  nFiles: ${n.files}\n") }
+        else if fmt.by_file { out.push("  language: ${row.language}\n") }
+        if fmt.third {
+            let numbers = scale_values(row.scale, sum)
+            out.push("  scaled: ${numbers[1]}\n  factor: ${numbers[0]}\n")
+        }
+    } else {
+        let d = fmt.delimiter
+        if fmt.by_file || sum && fmt.both {
+            if sum { out.push("SUM$d") }
+            else { out.push("${row.language}$d${csv_name(row.label, fmt)}") }
+        } else { out.push("${n.files}$d${row.label}") }
+        out.push("$d${v[1]}$d${v[2]}$d${v[3]}")
+        if !sum && fmt.percent != .None { out.push(d) }
+        if fmt.third {
+            let numbers = scale_values(row.scale, sum)
+            if sum { out.push("$d${numbers[1]}$d${numbers[0]}") }
+            else { out.push("$d${numbers[0]}$d${numbers[1]}") }
+        }
+        out.push("\n")
+    }
+}
+
+// cloc aligns by UTF-8 byte length. The modern table uses terminal cell widths.
 priv fn pad_label(mut out: str, name: str, width: u64, terminal: bool) {
     out.push(name)
     let length = if terminal { std.text.str_width(name) } else { name.len() }
     if width > length { out.push(std.text.repeat(" ", width-length)) }
+}
+
+priv fn line(mut out: str, name: str, width: u64, values: [str; 4], by_file: bool) {
+    pad_label(mut out, name, width, false)
+    for i in 0..4 {
+        if i > 0 || !by_file { std.text.push_pad_start(mut out, values[i], 15, std.text.Char(' ')) }
+    }
+    out.push("\n")
+}
+
+priv fn headings(mode: Percent) -> [str; 4] {
+    if mode == .None { ["files", "blank", "comment", "code"] }
+    else { ["files", "blank %", "comment %", "code %"] }
+}
+
+priv fn separator(longest: u64) -> str {
+    // cloc 2.10 shortens the separator by 11 once the first column exceeds 28 bytes.
+    std.text.repeat("-", if longest > 28 { longest + 51 } else { longest + 62 })
+}
+
+priv fn table(mut out: str, rows: Vec<Row>, total: Counts, fmt: Output, title: str = "Language") {
+    let by_file = fmt.by_file
+    let longest: u64 = 17
+    for row in rows { if row.label.len() > longest { longest = row.label.len() } }
+    let width = if by_file { longest + 6 } else { longest + 2 }
+    let rule = separator(longest)
+    rule.push("\n")
+    out.push(rule)
+    let labels = headings(fmt.percent)
+    line(mut out, if by_file { "File" } else { title }, width, labels, by_file)
+    out.push(rule)
+    for row in rows {
+        let n = row.counts
+        line(mut out, row.label, width, values(n, total, fmt.percent, false), by_file)
+    }
+    out.push(rule)
+    if total.files > 1 || fmt.sum_one {
+        line(mut out, "SUM:", width, values(total, total, fmt.percent, true), by_file)
+        out.push(rule)
+    }
+}
+
+priv fn columns(n: Counts, total: Counts, mode: Percent, sum: bool) -> [str; 5] {
+    let v = values(n, total, mode, sum)
+    [v[0].clone(), v[3].clone(), v[2].clone(), v[1].clone(), "${n.code + n.comment + n.blank}"]
+}
+
+priv fn modern_line(mut out: str, name: str, width: u64, values: [str; 5], widths: [u64; 5], by_file: bool) {
+    pad_label(mut out, name, width, true)
+    for i in 0..5 {
+        if i == 0 && by_file { continue }
+        out.push("  ")
+        std.text.push_pad_start(mut out, values[i], widths[i], std.text.Char(' '))
+    }
+    out.push("\n")
+}
+
+priv fn modern(rows: Vec<Row>, total: Counts, fmt: Output) -> str {
+    let title = if fmt.by_file { "File" } else { "Language" }
+    let labels = if fmt.percent == .None { ["Files", "Code", "Comments", "Blank", "Lines"] }
+        else { ["Files", "Code %", "Comments %", "Blank %", "Lines"] }
+    let totals = columns(total, total, fmt.percent, true)
+    let widths: [u64; 5] = [0, 0, 0, 0, 0]
+    for i in 0..5 {
+        widths[i] = if labels[i].len() > totals[i].len() { labels[i].len() } else { totals[i].len() }
+    }
+    if fmt.percent != .None {
+        for row in rows {
+            let v = columns(row.counts, total, fmt.percent, false)
+            for i in 1..4 { if v[i].len() > widths[i] { widths[i] = v[i].len() } }
+        }
+    }
+    let width: u64 = if fmt.by_file { 5 } else { 8 }
+    for row in rows {
+        let cells = std.text.str_width(row.label)
+        if cells > width { width = cells }
+    }
+    let out = ""
+    modern_line(mut out, title, width, labels, widths, fmt.by_file)
+    for row in rows {
+        modern_line(mut out, row.label, width, columns(row.counts, total, fmt.percent, false), widths, fmt.by_file)
+    }
+    if rows.len() > 1 || fmt.sum_one {
+        out.push("\n")
+        modern_line(mut out, "Total", width, totals, widths, fmt.by_file)
+    }
+    out
+}
+
+priv fn file_label(path: str, fmt: Output) -> str {
+    if !fmt.classic && fmt.encoding == .Text {
+        for i in 0..path.len() { if path.byte(i) < 32 { return quote(path) } }
+    }
+    path.clone()
+}
+
+priv fn summary_rows(files: Vec<SourceFile>, fmt: Output, total: Counts) -> Vec<Row> {
+    let rows: Vec<Row> = []
+    let languages: Map<str, u64> = Map.new()
+    for file in files {
+        let counts = if fmt.numbered != 0 { scaled(file.counts, total, fmt.percent, false) } else { file.counts }
+        if fmt.by_file {
+            rows.push(Row { label: file_label(file.path, fmt), language: file.language.clone(), counts })
+        } else { accumulate(mut rows, mut languages, file.language, counts) }
+    }
+    if !fmt.by_file && fmt.cutoff is .Some(limit) { rows = apply_cutoff(rows, total, limit) }
+    order_rows(mut rows)
+    rows
+}
+
+priv fn accumulate(mut rows: Vec<Row>, mut index: Map<str, u64>, label: str, counts: Counts) {
+    if index.get_cloned(label) is .Some(i) { add(mut rows[i].counts, counts) }
+    else {
+        index.insert(label.clone(), rows.len())
+        rows.push(Row { label: label.clone(), counts })
+    }
+}
+
+priv fn order_rows(mut rows: Vec<Row>) {
+    rows.sort_by { a, b =>
+        if a.counts.code == b.counts.code { a.label.cmp(b.label) }
+        else { b.counts.code.cmp(a.counts.code) }
+    }
+}
+
+priv fn report(files: Vec<SourceFile>, fmt: Output, ns: u64) -> str {
+    if files.is_empty() {
+        return match fmt.encoding {
+            .Json => "{}\n",
+            .Xml => "<?xml version=\"1.0\" encoding=\"UTF-8\"?><results/>\n",
+            _ => "",
+        }
+    }
+    let total = Counts {}
+    for file in files { add(mut total, file.counts) }
+    let out = ""
+    if fmt.both && fmt.encoding == .Json { out.push("{ \"by_file\" : \n") }
+    write_summary(mut out, files, fmt, total, ns)
+    if fmt.both {
+        let options = fmt.clone()
+        options.by_file = false
+        if fmt.encoding == .Json {
+            out.push(", \"by_lang\" : {\n")
+        } else if fmt.encoding == .Text { out.push("\n") }
+        else if !fmt.classic && fmt.encoding == .Yaml { out.push("---\n") }
+        write_summary(mut out, files, options, total, ns)
+        if fmt.encoding == .Json {
+            out.push(" }\n")
+        }
+    }
+    if fmt.encoding == .Xml { out.push("</results>\n") }
+    out
+}
+
+priv fn write_summary(mut out: str, files: Vec<SourceFile>, fmt: Output, total: Counts, ns: u64) {
+    let rows = summary_rows(files, fmt, total)
+    let sum = Row { label: "SUM", counts: total }
+    if fmt.third { sum.scale = apply_scales(mut rows, fmt, total.code) }
+    if !fmt.classic && fmt.encoding == .Text {
+        out.push(modern(rows, total, fmt))
+        return
+    }
+    let second = fmt.both && !fmt.by_file
+    if !second || fmt.encoding == .Csv || fmt.encoding == .Markdown { out.push(header(fmt, total, ns, false)) }
+    if fmt.numbered != 0 { return numbered_table(mut out, rows, total, fmt) }
+    if fmt.encoding == .Xml { return xml_table(mut out, rows, sum, fmt) }
+    if fmt.encoding == .Markdown { return markdown(mut out, rows, sum, fmt) }
+    if fmt.encoding == .Json && !second {
+        let started = false
+        for file in files {
+            for embedded in file.trace.regions {
+                out.push(if started { "," } else { "\"regions\":[" })
+                started = true
+                let c = embedded.counts
+                out.push("{\"file\":${quote(file.path)},\"language\":${quote(embedded.language)},\"lines\":${c.code+c.comment+c.blank},\"code\":${c.code},\"comment\":${c.comment},\"blank\":${c.blank}}")
+            }
+        }
+        if started { out.push("],\n") }
+    }
+    if fmt.encoding != .Text {
+        for row in rows { render(mut out, row, total, fmt, false) }
+        render(mut out, sum, total, fmt, true)
+    } else if fmt.third {
+        scaled_table(mut out, rows, sum, fmt)
+    } else {
+        table(mut out, rows, total, fmt)
+    }
 }

@@ -8,3 +8,124 @@ priv struct Sql {
     style: SqlStyle = .SQLite,
     append: bool = false,
 }
+
+priv fn sql_literal(text: str) -> str {
+    "'${text.replace("'", "''")}'"
+}
+
+priv fn sql_columns(diff: bool) -> Vec<str> {
+    let columns: Vec<str> = ["id", "Project", "Language", "File", "File_dirname", "File_basename"]
+    for metric in ["nBlank", "nComment", "nCode"] {
+        if diff {
+            for change in ["same", "modified", "added", "removed"] { columns.push("${metric}_$change") }
+        } else { columns.push(metric.clone()) }
+    }
+    if !diff { columns.push("nScaled") }
+    columns
+}
+
+priv fn sql_schema(mut out: str, table: str, columns: Vec<str>, opts: Options) {
+    let oracle = opts.sql.style == .Oracle
+    if oracle {
+        out.push("
+CREATE TABLE metadata
+(
+  id          INTEGER PRIMARY KEY,
+  timestamp   TIMESTAMP,
+  project     VARCHAR2(500 CHAR),
+  elapsed_s   NUMBER(10, 6)
+)
+/
+
+CREATE TABLE $table
+(
+")
+    } else {
+        let title = if opts.fmt.classic { "github.com/AlDanial/cloc v 2.10" } else { "bcloc v $VERSION" }
+        out.push("
+create table metadata (          -- $title
+                id        integer primary key,
+                timestamp varchar(500),
+                Project   varchar(500),
+                elapsed_s real);
+create table ")
+        pad_label(mut out, table, 9, false)
+        out.push("(\n")
+    }
+    let width: u64 = if opts.diff { 18 } else if oracle { 15 } else { 14 }
+    for i in 0..columns.len() {
+        let name = columns[i]
+        let text = i > 0 && i < 6
+        if oracle {
+            out.push("  ")
+            let col = if name == "File" { "file_fullname" } else { std.text.ascii_lower_str(name) }
+            pad_label(mut out, col, width, false)
+            out.push(if text { "VARCHAR2(500 CHAR)" } else if i == 0 { "INTEGER           " }
+                else if name == "nScaled" { "NUMBER(10, 6)" } else { "INTEGER" })
+        } else {
+            out.push("                ")
+            pad_label(mut out, name, width, false)
+            out.push(if text { "varchar(500)   " } else if name == "nScaled" { "real           " } else { "integer        " })
+        }
+        out.push(",\n")
+    }
+    if oracle { out.push("FOREIGN KEY (id)\n    REFERENCES metadata (id)\n)\n/\n\n") }
+    else { out.push("        foreign key (id)\n            references metadata (id));\n") }
+}
+
+priv fn sql_file(mut out: str, prefix: str, language: str, path: str) {
+    let directory = std.path.parent(path) ?? "."
+    if directory.is_empty() { directory = "." }
+    let name = std.path.file_name(path) ?? path.clone()
+    out.push(prefix)
+    out.push("${sql_literal(language)}, ${sql_literal(path)}, ${sql_literal(directory)}, ${sql_literal(name)}")
+}
+
+priv fn sql_report(files: Vec<SourceFile>, groups: Vec<Change>, opts: Options, ns: u64) -> str needs { std.sys.Clock } {
+    let table = if opts.diff { "t_diff" } else { "t" }
+    let columns = sql_columns(opts.diff)
+    let oracle = opts.sql.style == .Oracle
+    let project = sql_literal(opts.sql.project)
+    let now = std.sys.Clock.wall()
+    let id = if opts.fmt.classic { now.ns / 1000000000 } else { now.ns }
+    let out = ""
+    if !opts.sql.append { sql_schema(mut out, table, columns, opts) }
+    if !oracle { out.push("begin transaction;\n") }
+    let named = ""
+    if opts.sql.style == .Named {
+        named = "(${std.text.join(columns, ", ")} )"
+    }
+    if !opts.fmt.classic || opts.sql.style != .Named {
+        let time = std.time.local(now) ?? std.time.utc(now)
+        let date = sql_literal(std.time.format_civil(time, "%F %T"))
+        if oracle { date = "TO_TIMESTAMP($date,'yyyy-mm-dd hh24:mi:ss')" }
+        let elapsed = std.text.fmt_f64_fixed(ns.to_f64()/1000000000.0, 6)
+        out.push("insert into metadata values($id, $date, $project, $elapsed);\n")
+    }
+    let prefix = "insert into $table $named values($id, $project, "
+    for file in files {
+        sql_file(mut out, prefix, file.language, file.path)
+        let n = file.counts
+        let scaled = hundredths(factor_for(file.language, opts.fmt) * n.code, false)
+        out.push(", ${n.blank}, ${n.comment}, ${n.code}, ${scaled}0000);\n")
+    }
+    for group in groups {
+        sql_file(mut out, prefix, group.language, group.name)
+        for n in group.counts { out.push(", ${n.blank}") }
+        for n in group.counts { out.push(", ${n.comment}") }
+        for n in group.counts { out.push(", ${n.code}") }
+        out.push(");\n")
+    }
+    if !oracle { out.push("commit;\n") }
+    out
+}
+
+priv fn append_sql(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let file = {
+        let fd = std.sys.Fs.open(path, .Append)?
+        errdefer std.sys.Fs.close(move fd) ?? ()
+        std.sys.Fs.write_all(fd, text)?
+        move fd
+    }
+    std.sys.Fs.close(move file)?
+}

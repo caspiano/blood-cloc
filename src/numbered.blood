@@ -1,0 +1,59 @@
+namespace bcloc
+
+priv fn grouped(value: str, delimiter: str) -> str {
+    let end = value.find(".") ?? value.len()
+    if delimiter.is_empty() || end <= 3 { return value.clone() }
+    let out = ""
+    for i in 0..end {
+        if i > 0 && (end-i) % 3 == 0 { out.push(delimiter) }
+        out.push(value[i..(i+1)])
+    }
+    out.push(value[end..value.len()])
+    out
+}
+
+priv fn numbered_line(mut out: str, row: Row, fmt: Output, width: u64, lang: u64, heading: bool, sum: bool) {
+    pad_label(mut out, row.label, width, false)
+    if lang != 0 {
+        out.push("  ")
+        pad_label(mut out, row.language, lang, false)
+    }
+    let n = row.counts
+    let trim = !fmt.by_file && !sum || (sum && n.blank + n.comment + n.code == 0)
+    let fields = if heading { ["files", "blank", "comment", "code", "Total"] } else {
+        ["${n.files}", number(n.blank, fmt.percent, trim), number(n.comment, fmt.percent, trim),
+            number(n.code, fmt.percent, trim), number(n.blank + n.comment + n.code, fmt.percent, true)]
+    }
+    for i in 0..5 {
+        if (i == 0 && fmt.by_file) || (i == 4 && (fmt.numbered == 1 || fmt.numbered == 3)) { continue }
+        out.push("  ")
+        let field = if heading { fields[i].clone() } else { grouped(fields[i], fmt.thousands) }
+        std.text.push_pad_start(mut out, field, 7, std.text.Char(' '))
+    }
+    out.push("\n")
+}
+
+priv fn numbered_table(mut out: str, rows: Vec<Row>, total: Counts, fmt: Output) {
+    let width: u64 = if fmt.by_file { 0 } else { 8 }
+    let lang: u64 = if fmt.numbered == 3 || fmt.numbered == 5 { 8 } else { 0 }
+    for row in rows {
+        if row.label.len() > width { width = row.label.len() }
+        if lang > 0 && row.language.len() > lang { lang = row.language.len() }
+    }
+    let cols: u64 = if fmt.numbered == 2 { 5 } else if fmt.numbered == 3 { 3 } else { 4 }
+    let length = width + cols*9 + if lang > 0 { lang+2 } else { 0 }
+    let rule = std.text.repeat("-", length)
+    rule.push("\n")
+    let title = if fmt.by_file { "File" } else { "Language" }
+    let heading = Row { label: title, language: "Language", counts: Counts {} }
+    out.push(rule)
+    numbered_line(mut out, heading, fmt, width, lang, true, false)
+    out.push(rule)
+    for row in rows { numbered_line(mut out, row, fmt, width, lang, false, false) }
+    out.push(rule)
+    if total.files > 1 {
+        let summary = Row { label: "SUM", counts: scaled(total, total, fmt.percent, true) }
+        numbered_line(mut out, summary, fmt, width, lang, false, true)
+        out.push(rule)
+    }
+}

@@ -5,3 +5,60 @@ priv struct Scale {
     factor: u64 = 100,
     equivalent: u64 = 0,
 }
+
+priv fn factor_for(language: str, fmt: Output) -> u64 {
+    fmt.factors.get_cloned(language) ?? scale_factor(language)
+}
+
+priv fn apply_scales(mut rows: Vec<Row>, fmt: Output, code: u64) -> Scale {
+    let sum = Scale {}
+    for row in mut rows {
+        let factor = factor_for(if fmt.by_file { row.language } else { row.label }, fmt)
+        row.scale = Scale { factor, equivalent: factor * row.counts.code }
+        sum.equivalent += row.scale.equivalent
+    }
+    if code > 0 { sum.factor = (sum.equivalent + code/2) / code }
+    sum
+}
+
+priv fn scale_values(scale: Scale, sum: bool) -> [str; 2] {
+    let trim = !sum || scale.equivalent == 0
+    [hundredths(scale.factor, trim), hundredths(scale.equivalent, true)]
+}
+
+priv fn scaled_line(mut out: str, label: str, width: u64, values: [str; 4], fmt: Output, scale: Option<Scale>) {
+    pad_label(mut out, label, width, false)
+    let digits: u64 = if scale is .None || fmt.percent == .None { 10 } else { 15 }
+    for i in 0..4 {
+        if i == 0 && fmt.by_file { continue }
+        std.text.push_pad_start(mut out, values[i], if i == 0 { 10u64 } else { digits }, std.text.Char(' '))
+    }
+    if scale is .Some(n) {
+        out.push(" x")
+        std.text.push_pad_start(mut out, hundredths(n.factor, false), 7, std.text.Char(' '))
+        out.push(" =")
+        std.text.push_pad_start(mut out, hundredths(n.equivalent, false), 15, std.text.Char(' '))
+    } else { out.push("    scale   3rd gen. equiv") }
+    out.push("\n")
+}
+
+priv fn scaled_table(mut out: str, rows: Vec<Row>, sum: Row, fmt: Output) {
+    let longest: u64 = 17
+    for row in rows { if row.label.len() > longest { longest = row.label.len() } }
+    let width = if fmt.by_file { longest + 6 } else { longest - 4 }
+    let rule = std.text.repeat("-", longest+62)
+    rule.push("\n")
+    out.push(rule)
+    scaled_line(mut out, if fmt.by_file { "File" } else { "Language" }, width, headings(fmt.percent), fmt, .None)
+    out.push(rule)
+    let total = sum.counts
+    for row in rows {
+        let v = values(row.counts, total, fmt.percent, false)
+        scaled_line(mut out, row.label, if fmt.by_file { width } else { width+1 }, v, fmt, .Some(row.scale))
+    }
+    out.push(rule)
+    if total.files > 1 || fmt.sum_one {
+        scaled_line(mut out, "SUM:", width, values(total, total, fmt.percent, true), fmt, .Some(sum.scale))
+        out.push(rule)
+    }
+}

@@ -1,6 +1,95 @@
 namespace bcloc
 
+priv const STYLESHEET: str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>
+<xsl:stylesheet version=\"1.0\" xmlns:xsl=\"http://www.w3.org/1999/XSL/Transform\">
+  <xsl:output method=\"html\"/>
+  <xsl:template match=\"/\">
+    <html><head><title>Source line counts</title></head><body>
+      <xsl:for-each select=\"/*/*[file or language]\">
+        <h2><xsl:value-of select=\"name()\"/></h2>
+        <table>
+          <tr><th>Name</th><th>Code</th><th>Comments</th><th>Blank</th></tr>
+          <xsl:for-each select=\"file | language | total\">
+            <tr>
+              <td><xsl:choose><xsl:when test=\"@name\"><xsl:value-of select=\"@name\"/></xsl:when>
+                              <xsl:otherwise>Total</xsl:otherwise></xsl:choose></td>
+              <td><xsl:value-of select=\"@code\"/></td>
+              <td><xsl:value-of select=\"@comment\"/></td>
+              <td><xsl:value-of select=\"@blank\"/></td>
+            </tr>
+          </xsl:for-each>
+        </table>
+      </xsl:for-each>
+    </body></html>
+  </xsl:template>
+</xsl:stylesheet>
+"
+
 priv fn xml_escape(text: str) -> str {
     text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
         .replace("\"", "&quot;").replace("'", "&apos;")
+}
+
+priv fn xml_counts(n: Counts, total: Counts, mode: Percent, sum: bool) -> str {
+    let v = values(n, total, mode, sum)
+    "blank=\"${v[1]}\" comment=\"${v[2]}\" code=\"${v[3]}\""
+}
+
+priv fn xml_scale(value: Scale) -> str {
+    " factor=\"${hundredths(value.factor, false)}\" scaled=\"${hundredths(value.equivalent, false)}\""
+}
+
+priv fn xml_table(mut out: str, rows: Vec<Row>, sum: Row, fmt: Output) {
+    let total = sum.counts
+    let tag = if fmt.by_file { "files" } else { "languages" }
+    out.push("<$tag>\n")
+    for row in rows {
+        let name = xml_escape(row.label)
+        let attrs = xml_counts(row.counts, total, fmt.percent, false)
+        if fmt.third { attrs.push(xml_scale(row.scale)) }
+        if fmt.by_file {
+            out.push("  <file name=\"$name\" $attrs  language=\"${xml_escape(row.language)}\" />\n")
+        } else {
+            out.push("  <language name=\"$name\" files_count=\"${row.counts.files}\" $attrs />\n")
+        }
+    }
+    let files = if fmt.by_file { "" } else { "sum_files=\"${total.files}\" " }
+    let attrs = xml_counts(total, total, fmt.percent, true)
+    if fmt.third { attrs.push(xml_scale(sum.scale)) }
+    out.push("  <total $files$attrs />\n</$tag>\n")
+}
+
+priv fn markdown(mut out: str, rows: Vec<Row>, sum: Row, fmt: Output) {
+    let total = sum.counts
+    let labels = headings(fmt.percent)
+    let title = if fmt.by_file { "File" } else { "Language|files" }
+    let columns: u64 = if fmt.by_file { 3 } else { 4 }
+    out.push("$title|${labels[1]}|${labels[2]}|${labels[3]}")
+    if fmt.third { out.push("|scale|3rd|gen.|equiv"); columns += 4 }
+    out.push("\n:-------")
+    out.push(std.text.repeat("|-------:", columns))
+    out.push("\n")
+    for row in rows {
+        let v = values(row.counts, total, fmt.percent, false)
+        out.push(row.label.replace("|", "\\|"))
+        if !fmt.by_file { out.push("|${v[0]}") }
+        out.push("|${v[1]}|${v[2]}|${v[3]}")
+        if fmt.percent != .None { out.push("|") }
+        if fmt.third {
+            let numbers = scale_values(row.scale, false)
+            out.push("|${numbers[0]}|${numbers[1]}")
+        }
+        out.push("\n")
+    }
+    out.push("--------")
+    out.push(std.text.repeat("|--------", columns))
+    out.push("\n")
+    if total.files > 1 || fmt.sum_one {
+        let v = values(total, total, fmt.percent, true)
+        out.push("SUM:")
+        if !fmt.by_file { out.push("|${v[0]}") }
+        out.push("|${v[1]}|${v[2]}|${v[3]}")
+        if fmt.third { out.push("|x|${hundredths(sum.scale.factor, false)}|=|${hundredths(sum.scale.equivalent, false)}") }
+        out.push("\n")
+    }
 }
