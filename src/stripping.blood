@@ -1,0 +1,20 @@
+namespace bcloc
+
+priv struct Strip {
+    extension: str,
+    comments_only: bool,
+}
+
+// Record only the code spans of a line changed by a comment filter.
+// A block spanning several lines can join two spans from different rows.
+priv struct Inline {
+    text: str = "",
+    start: u64 = 0,
+    row: u64 = 0,
+    edited: bool = false,
+}
+
+priv fn before_comment(mut inline: Inline, s: str, pos: u64) {
+    inline.text.push(s[inline.start..pos])
+    inline.edited = true
+}

@@ -1,0 +1,173 @@
+namespace bcloc
+
+// cloc applies text filters to the source before counting the surviving
+// lines. Keep these separate from the lexer used by --syntax-aware.
+priv fn conventional(lang: str, mut rules: Syntax) {
+    rules.lf_only = true
+    rules.continuation = continuation_marker(lang)
+    match lang {
+        "Assembly" => { rules.strip_strings = false; rules.paired = true; rules.quotes = "" },
+        "Harbour" | "Specman e" | "C#" | "Groovy" | "C" | "C++" | "C/C++ Header" | "Go" | "JavaScript" | "TypeScript"
+        | "Svelte" | "Vuejs Component" | "Oracle Reports" | "Kotlin" | "Swift" | "Rust" | "Cangjie" | "Cairo" | "Thrift" | "D" => {
+            rules.quotes = ""
+            rules.nested = false
+            rules.paired = true
+        },
+        "Haskell" | "DAML" | "F#" | "F# Script" | "Pascal" => {
+            rules.quotes = ""
+            rules.nested = false
+            if lang == "Pascal" { rules.directive = "{$" }
+        },
+        "Java" => { rules.triple = true; rules.inline_slashes = true },
+        "OCaml" => rules.quotes = "\"",
+        "Clojure" => rules.other_line = "#_",
+        "Prolog" | "AnsProlog" => rules.other_line = "",
+        "PowerShell" | "Smarty" => { rules.other_open = "/*"; rules.other_close = "*/"; rules.paired = true },
+        "Python" | "Mojo" => { rules.filter_docs = rules.docstrings; rules.triple = rules.docstrings },
+        "Smalltalk" => { rules.paired = true; rules.quotes = "" },
+        _ => (),
+    }
+}
+
+priv fn triple_at(s: str, i: u64) -> bool {
+    if i >= s.len() || s.len() - i < 3 { return false }
+    let c = s.byte(i)
+    (c == 34 || c == 39) && s.byte(i+1) == c && s.byte(i+2) == c
+}
+
+// Paired docstring delimiters consume the intervening newlines. Blank
+// lines are counted before filtering, including blanks inside strings.
+priv fn doc_filter(s: str, continuations: bool, mut trace: Trace) -> Counts {
+    let n = Counts { files: 1 }
+    let code = false
+    let hash = false
+    let continued: Option<LineKind> = .None
+    let close: u64 = 0
+    let start: u64 = 0
+    for line in s.lines() {
+        let end = start + line.len()
+        let i = start
+        let blank = line.trim().is_empty()
+        if close <= start { code = false; hash = false }
+        if !line.contains("/*") && !line.contains("*/") {
+            while i < end {
+                if i < close { i = close; continue }
+                let c = s.byte(i)
+                let prefix = (c == 85 || c == 117) && triple_at(s, i+1)
+                if prefix || triple_at(s, i) {
+                    let j = i + if prefix { 4 } else { 3 }
+                    while j < s.len() && !triple_at(s, j) { j += 1 }
+                    if j < s.len() { close = j+3; continue }
+                }
+                if c == 35 { hash = true }
+                if !hash && c > 32 { code = true }
+                i += 1
+            }
+        }
+        let kind = if blank { continued ?? LineKind.Blank } else if code && close <= end { LineKind.Code } else { LineKind.Comment }
+        record(mut n, mut trace, kind)
+        continued = if continuations && line.ends_with("\\") { Option.Some(kind) } else { Option.None }
+        start = end + 1
+        if end < s.len() && s.byte(end) == 13 && start < s.len() && s.byte(start) == 10 { start += 1 }
+    }
+    n
+}
+
+priv fn without_pairs(body: str, open: str, close: str) -> str {
+    let pos: u64 = 0
+    let text = ""
+    while pos < body.len() {
+        let left = body[pos..body.len()].find(open) ?? body.len()
+        if left == body.len() { break }
+        let after = pos + left + open.len()
+        let right = body[after..body.len()].find(close) ?? body.len()
+        if right == body.len() { break }
+        text.push(body[pos..(pos+left)])
+        pos = after + right + close.len()
+    }
+    text.push(body[pos..body.len()])
+    text
+}
+
+// Strip complete inline pairs first, even inside a multiline comment.
+// Keep a marker on emptied lines so they cannot become blank lines.
+priv fn general_filter(s: str, rules: Syntax) -> str {
+    let open = rules.open
+    let close = rules.close
+    let marker = rules.line
+    let pragma = rules.directive == "{-#"
+    let out = ""
+    let active = false
+    for line in s.lines() {
+        let body = line.trim().clone()
+        if body.is_empty() { out.push("\n"); continue }
+        if pragma && body.starts_with("{-#") { out.push(body); out.push("\n"); continue }
+        let text = without_pairs(body, open, close)
+        if active {
+            let end = text.find(close) ?? text.len()
+            if end == text.len() { out.push(marker); out.push("\n"); continue }
+            active = false
+            text = text[(end+close.len())..text.len()].clone()
+            if pragma {
+                if text.trim().is_empty() { out.push(marker) } else { out.push(text) }
+                out.push("\n")
+                continue
+            }
+        }
+        let start = text.find(open) ?? text.len()
+        if start < text.len() && !(pragma && (text.contains("{-#") || (text.find("--") ?? text.len()) < start)) {
+            active = true
+            text = text[0..start].clone()
+        }
+        if text.trim().is_empty() { out.push(marker) } else { out.push(text) }
+        out.push("\n")
+    }
+    out
+}
+
+priv fn mask_pairs(text: str, token: str) -> str {
+    if token == "//" { return text.replace("//", "xx") }
+    if token == "/*" { return text.replace("/*", "xx").replace("*/", "xx") }
+    text.replace("/*", "xx").replace("*/", "xx").replace("//", "xx")
+}
+
+// cloc masks markers in paired quotes before it runs the comment filters.
+// A quote can be inside a comment, so a lexer cannot do this in one pass.
+priv fn mask_strings(s: str, delimiter: str, multiline: bool, token: str = "") -> str {
+    let out = ""
+    let active = false
+    for line in s.lines() {
+        let start: u64 = 0
+        let i: u64 = 0
+        while i < line.len() {
+            if line.byte(i) == 92 && at(line, i+1, delimiter) {
+                i += delimiter.len()+1
+                continue
+            }
+            if !at(line, i, delimiter) { i += 1; continue }
+            if active {
+                out.push(mask_pairs(line[start..i].clone(), token))
+                out.push(delimiter)
+            } else { out.push(line[start..(i+delimiter.len())]) }
+            active = !active
+            i += delimiter.len()
+            start = i
+        }
+        let tail = line[start..line.len()].clone()
+        if active && multiline { out.push(mask_pairs(tail, token)) }
+        else { out.push(tail); active = false }
+        out.push("\n")
+    }
+    out
+}
+
+priv fn mask_comments(s: str, lang: str) -> str {
+    match lang {
+        "Go" => mask_strings(mask_strings(s, "`", true), "\"", false),
+        "Svelte" => mask_strings(mask_strings(mask_strings(s, "`", false, "/*"), "'", false, "/*"), "\"", false),
+        "JavaScript" => mask_strings(mask_strings(s, "'", false), "\"", false),
+        "Kotlin" => mask_strings(mask_strings(s, "\"\"\"", true), "\"", false),
+        "Groovy" => mask_strings(mask_strings(s, "\"\"\"", true), "'''", true),
+        _ => mask_strings(s, "\"", false),
+    }
+}

@@ -1,0 +1,333 @@
+namespace bcloc
+
+@derive(Copy, Eq)
+priv struct Counts {
+    files: u64 = 0,
+    blank: u64 = 0,
+    comment: u64 = 0,
+    code: u64 = 0,
+}
+
+priv fn add(mut total: Counts, n: Counts) {
+    total.files += n.files
+    total.blank += n.blank
+    total.comment += n.comment
+    total.code += n.code
+}
+
+@derive(Copy, Eq)
+priv enum LineKind { Blank, Comment, Code }
+
+priv struct Region {
+    language: str,
+    counts: Counts,
+}
+
+@derive(Copy, Eq)
+priv enum TraceMode { Totals, Lines, Classic }
+
+priv struct Trace {
+    mode: TraceMode = .Totals,
+    inline_code: Map<u64, str> = Map.new(),
+    kinds: Vec<LineKind> = [],
+    regions: Vec<Region> = [],
+}
+
+@inline
+priv fn record(mut n: Counts, mut trace: Trace, kind: LineKind) {
+    if trace.mode != .Totals { trace.kinds.push(kind) }
+    match kind {
+        .Blank => n.blank += 1,
+        .Comment => n.comment += 1,
+        .Code => n.code += 1,
+    }
+}
+
+priv fn at(s: str, i: u64, token: str) -> bool {
+    if token.is_empty() || i >= s.len() || token.len() > s.len() - i { return false }
+    for j in 0..token.len() {
+        if s.byte(i + j) != token.byte(j) { return false }
+    }
+    true
+}
+
+@derive(Copy, Eq)
+priv enum QuoteKind { Plain, Triple, Docstring }
+
+@inline
+priv fn opens_quote(s: str, pos: u64, start: u64, c: u8, rules: Syntax) -> bool requires start <= pos && pos < s.len() {
+    for j in 0..rules.quotes.len() {
+        if c != rules.quotes.byte(j) { continue }
+        if rules.aware != "HTML" { return true }
+        let prev = pos
+        while prev > start && s.byte(prev-1) <= 32 { prev -= 1 }
+        return prev > start && s.byte(prev-1) == 61
+    }
+    false
+}
+
+priv fn escapes_next(s: str, i: u64, quote: u8, rules: Syntax) -> bool {
+    if (rules.aware == "Odin" && quote == 96) || (quote == 39 && rules.escape == 96) { return false }
+    i < s.len() && s.byte(i) != 10 && s.byte(i) != 13
+}
+
+// The sentinel newline flushes an unterminated final line.
+priv fn stateful(s: str, rules: Syntax, mut trace: Trace) -> Counts {
+    let n = Counts { files: 1 }
+    if s.is_empty() { return n }
+    if rules.filter_docs { return doc_filter(s, !rules.continuation.is_empty(), mut trace) }
+    let last = s.len()
+    if rules.paired {
+        while last > 0 && !at(s, last-1, rules.close) { last -= 1 }
+    }
+    let i: u64 = 0
+    let depth: u64 = 0
+    let continued_line = false
+    let continued_comment = false
+    let joined = false
+    let join_slashes = rules.lf_only && rules.line == "//" && !rules.inline_slashes
+    let other = false
+    let quote: u8 = 0
+    let literal = QuoteKind.Plain
+    let multiline = rules.aware == "Clojure" || (rules.strip_strings && rules.open == "(*")
+    let inline = Inline {}
+    let masked = rules.strip_strings && rules.paired && rules.open == "/*"
+    let line_start: u64 = 0
+    let code = false
+    let comment = false
+    let rest = false
+    let raw = ""
+    let holes: Vec<u64> = []
+    let braces: u64 = 0
+    let js = rules.aware == "JavaScript" || rules.aware == "TypeScript"
+    let splice = rules.aware == "C" || rules.aware == "C++" || rules.aware == "C/C++ Header"
+    while i <= s.len() {
+        let c: u8 = if i == s.len() { 10 } else { s.byte(i) }
+        i += 1
+        if c == 13 && rules.lf_only && (i == s.len() || s.byte(i) != 10) { continue }
+        if c == 10 || c == 13 {
+            if continued_line && !code && (!comment || (join_slashes && (!rest || rules.other_line.is_empty()))) {
+                comment = continued_comment
+                code = !continued_comment
+            }
+            let backslash = i >= 2 && s.byte(i-2) == 92
+            let join_next = join_slashes && code && rest && backslash
+            continued_line = match rules.continuation {
+                "" => false,
+                "\\" => backslash,
+                "..." => s[line_start..(i-1)].trim().ends_with("..."),
+                _ => s[line_start..(i-1)].ends_with(rules.continuation),
+            }
+            if rules.continue_pattern is .Some(matcher) {
+                continued_line = regex.is_match(matcher, s[line_start..(i-1)])
+            }
+            continued_comment = continued_line && (!code || (rest && join_slashes) || rules.continuation == "...")
+            if trace.mode == .Classic {
+                if code && (inline.edited || masked || joined) {
+                    if (!rest || rules.line != "//") && depth == 0 { inline.text.push(s[inline.start..(i-1)]) }
+                    let row = if joined { inline.row } else { trace.kinds.len() }
+                    if joined { inline.text = "${trace.inline_code.get_cloned(row) ?? ""}${inline.text}" }
+                    trace.inline_code.insert(row, std.mem.take(mut inline.text))
+                    inline.row = row
+                }
+                inline.text = ""
+                inline.edited = depth > 0
+            }
+            let keep_join = joined && !comment && !code
+            if joined && code { code = false; comment = true }
+            joined = join_next || keep_join || (rules.paired && rules.open != rules.close && depth > 0 && (joined || code))
+            record(mut n, mut trace, if code { .Code } else if comment { .Comment } else { .Blank })
+            let continued = splice && backslash
+            if c == 13 && i < s.len() && s.byte(i) == 10 { i += 1 }
+            if i >= s.len() { break }
+            line_start = i
+            inline.start = i
+            code = false
+            comment = false
+            rest = rest && continued
+            if literal == .Plain && quote != 96 && !continued && !multiline { quote = 0 }
+        } else if !raw.is_empty() {
+            if c > 32 { code = true }
+            if at(s, i-1, raw) {
+                i += raw.len()-1
+                raw = ""
+            }
+        } else if rules.strip_strings && c == 92 && quote == 0 && depth == 0 && !rest && i < s.len() && s.byte(i) == 47 {
+            code = true
+            i += 1
+        } else if rules.fixed_fortran && i == line_start + 1 && (c == 67 || c == 99 || c == 42) {
+            rest = true
+            comment = true
+        } else if rest {
+            if c > 32 { comment = true }
+            continue
+        } else if c == 32 || (c >= 9 && c <= 12) {
+            continue
+        } else if depth > 0 {
+            comment = true
+            if other {
+                if at(s, i - 1, rules.other_close) {
+                    depth = 0
+                    other = false
+                    i += rules.other_close.len() - 1
+                    inline.start = i
+                }
+            } else if c == 60 && rules.lf_only && rules.open == "<!--" && at(s, i-1, "<!--") &&
+                !s[line_start..(i-1)].contains("<!--") {
+                // The HTML filter removes complete pairs before handling unclosed starts.
+                let end = s[i..s.len()].find("\n") ?? (s.len()-i)
+                let close = s[i..(i+end)].find("-->") ?? end
+                if close < end {
+                    i += close+3
+                } else if !s[line_start..(i-1)].trim().is_empty() {
+                    code = true
+                    if trace.mode == .Classic { before_comment(mut inline, s, i-1) }
+                }
+            } else if at(s, i - 1, rules.close) {
+                depth -= 1
+                i += rules.close.len() - 1
+                inline.start = i
+            } else if rules.nested && at(s, i - 1, rules.open) {
+                depth += 1
+                i += rules.open.len() - 1
+            }
+        } else if quote != 0 {
+            if literal == .Docstring { comment = true } else { code = true }
+            if rules.inline_slashes && literal == .Plain && at(s, i-1, "//") {
+                if trace.mode == .Classic { before_comment(mut inline, s, i-1) }
+                rest = true
+                comment = true
+            } else if js && quote == 96 && c == 36 && i < s.len() && s.byte(i) == 123 {
+                holes.push(braces)
+                quote = 0
+                i += 1
+            } else if c == rules.escape && escapes_next(s, i, quote, rules) {
+                i += 1
+            } else if c == quote {
+                if literal == .Plain { quote = 0 }
+                else if i + 1 < s.len() && s.byte(i) == c && s.byte(i + 1) == c {
+                    if rules.aware == "Kotlin" {
+                        while i + 2 < s.len() && s.byte(i+2) == c { i += 1 }
+                    }
+                    quote = 0
+                    literal = .Plain
+                    i += 2
+                }
+            }
+        } else if js && c == 123 {
+            braces += 1
+            code = true
+        } else if js && c == 125 {
+            if !holes.is_empty() && holes[holes.len()-1] == braces {
+                braces = holes.pop() ?? 0
+                quote = 96
+            } else if braces > 0 { braces -= 1 }
+            code = true
+        } else if js && c == 47 && regex_start(s, i-1, line_start) {
+            let end = regex_end(s, i)
+            if end > i { code = true; i = end }
+            else if at(s, i-1, "//") { comment = true; rest = true }
+            else if at(s, i-1, "/*") { comment = true; depth = 1; i += 1 }
+            else { code = true }
+        } else if c == 114 && rules.aware == "Rust" && i < s.len() && (s.byte(i) == 35 || s.byte(i) == 34) {
+            let j = i
+            while j < s.len() && s.byte(j) == 35 { j += 1 }
+            if j < s.len() && s.byte(j) == 34 {
+                raw = "\"${s[i..j]}"
+                i = j + 1
+            }
+            code = true
+        } else if c == 82 && (rules.aware == "C++" || rules.aware == "C/C++ Header") && i < s.len() && s.byte(i) == 34 {
+            let j = i + 1
+            while j < s.len() && j-i <= 17 && s.byte(j) > 32 && s.byte(j) != 40 { j += 1 }
+            if j < s.len() && s.byte(j) == 40 {
+                raw = ")${s[(i+1)..j]}\""
+                i = j + 1
+            }
+            code = true
+        } else if c == 92 && rules.aware == "Clojure" && i < s.len() && s.byte(i) > 32 {
+            code = true
+            i += 1
+        } else if c == 39 && !rules.aware.is_empty() && apostrophe(s, i-1, rules.aware) {
+            code = true
+        } else if rules.aware == "Haskell" && at(s, i-1, "--") && i+1 < s.len() && is_operator(s.byte(i+1)) {
+            code = true
+            while i < s.len() && is_operator(s.byte(i)) { i += 1 }
+        } else if rules.escape == 96 && c == 96 && i < s.len() && s.byte(i) != 10 && s.byte(i) != 13 {
+            code = true
+            i += 1
+        } else if at(s, i - 1, rules.directive) {
+            code = true
+            i += rules.directive.len() - 1
+        } else if at(s, i - 1, rules.other_open) && !(rules.other_open == "<*" && i > 1 && s.byte(i - 2) == 91) {
+            if trace.mode == .Classic { before_comment(mut inline, s, i-1) }
+            depth = 1
+            other = true
+            comment = true
+            i += rules.other_open.len() - 1
+        } else if (!rules.paired || i + rules.open.len() <= last) && at(s, i - 1, rules.open) {
+            if trace.mode == .Classic { before_comment(mut inline, s, i-1) }
+            depth = 1
+            comment = true
+            i += rules.open.len() - 1
+        } else if at(s, i - 1, rules.line) || ((!rules.paired || !code) && at(s, i - 1, rules.other_line)) {
+            if trace.mode == .Classic && code && rules.line == "//" {
+                before_comment(mut inline, s, i-1)
+            }
+            rest = true
+            comment = true
+        } else {
+            let standalone = !code
+            code = true
+            if opens_quote(s, i-1, line_start, c, rules) {
+                quote = c
+                if rules.triple && i+1 < s.len() && s.byte(i) == c && s.byte(i+1) == c {
+                    literal = .Triple
+                    if rules.docstrings && standalone {
+                        literal = .Docstring
+                        comment = true
+                        code = false
+                    }
+                    i += 2
+                }
+            }
+        }
+    }
+    n
+}
+
+// In literate sources the prose outside code regions is commentary. Perl
+// switches in the opposite direction for POD and terminal data sections.
+priv fn count_sections(source: str, perl: bool, mut trace: Trace) -> Counts {
+    let n = Counts { files: 1 }
+    let active = perl
+    let data = false
+    let block = false
+    let first = true
+    for line in source.lines() {
+        let text = line.trim()
+        let interpreter = first && line.starts_with("#!")
+        first = false
+        if text.is_empty() {
+            record(mut n, mut trace, .Blank)
+            continue
+        }
+        if perl {
+            if line == "__END__" || line == "__DATA__" { data = true }
+            if line.starts_with("=") { active = false }
+            if !active || data || (text.starts_with("#") && !interpreter) { record(mut n, mut trace, .Comment) }
+            else { record(mut n, mut trace, .Code) }
+            if line.starts_with("=cut") { active = true }
+        } else {
+            if text == "\\end{code}" { active = false }
+            let bird = line.starts_with(">")
+            let body = if bird { line[1..line.len()].trim().clone() } else { text.clone() }
+            if body.starts_with("{-") { block = true }
+            if (active || bird) && !block && !body.starts_with("--") { record(mut n, mut trace, .Code) }
+            else { record(mut n, mut trace, .Comment) }
+            if body.contains("-}") { block = false }
+            if text == "\\begin{code}" { active = true }
+        }
+    }
+    n
+}
