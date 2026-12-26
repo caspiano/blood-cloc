@@ -1,0 +1,56 @@
+namespace bcloc
+
+priv fn count(s: str, rules: Syntax) -> Counts {
+    let trace = Trace {}
+    stateful(s, rules, mut trace)
+}
+
+priv fn fast_counts(s: str, rules: Syntax) -> Counts {
+    let trace = Trace {}
+    count_lines(s, rules, mut trace)
+}
+
+test "mixed comments and strings" {
+    let n = count("/* hi\r\n\r\n */ x(); // end\n\"/*\"\n// tail", syntax("C"))
+    assert n.code == 2
+    assert n.comment == 2
+    assert n.blank == 1
+}
+
+test "line endings" {
+    let rules = syntax("Python")
+    assert count("", rules).blank == 0
+    assert count("a\n", rules).code == 1
+    assert count("\r\n\n \t", rules).blank == 3
+    assert count("# a\r# b", rules).comment == 2
+}
+
+test "nested blocks and quoted markers" {
+    let n = count("/* /* */\nstill inside\n*/ let x = 3;", syntax("Rust"))
+    assert n.comment == 2
+    assert n.code == 1
+    assert count("<!--\ntext\n-->\n<p/>", syntax("HTML")).comment == 3
+    assert count("'''\n# in string\n'''\n# after", syntax("Python")).comment == 4
+    assert count("const s = `\n// literal\n`", syntax("JavaScript")).code == 3
+    assert count("a = \"\\\"/*\"\nb", syntax("C")).code == 2
+}
+
+test "line scanner agrees with the stateful scanner across vector boundaries" {
+    for lang in ["C", "Python", "JavaScript", "Ruby", "Rust", "APL"] {
+        let rules = syntax(lang)
+        for width in 0..16 {
+            let pad = std.text.repeat(" ", width)
+            for text in ["// café\n\n\t# note\n\u{000b}", "/*\ninside\n*/ x", "\"\"\"\n# string\n\"\"\"",
+                         "a = 'b'\n  # c\n", "`\n// string\n`", "x\r\n\r\ny", "⍝ comment\n   "] {
+                let s = std.text.repeat("a\n", 32)
+                s.push(pad)
+                s.push(text)
+                let expected = count(s, rules)
+                let got = fast_counts(s, rules)
+                assert got.blank == expected.blank
+                assert got.comment == expected.comment
+                assert got.code == expected.code
+            }
+        }
+    }
+}
