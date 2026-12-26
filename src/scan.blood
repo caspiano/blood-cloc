@@ -30,3 +30,235 @@ priv struct Scan {
     scratch: str = "",
     extracted: bool = false,
 }
+
+priv fn link_kind(path: str) -> std.sys.FileKind needs { std.sys.Fs } fails { std.sys.IoError } {
+    let target = std.sys.Fs.resolve(path)?
+    std.sys.Fs.stat(target)?.kind
+}
+
+priv fn visit(move path: str, kind: std.sys.FileKind, limit: u64, opts: Options, mut scan: Scan) needs { std.sys.Fs, std.tasks.Tasks, std.sys.Clock, std.sys.Stdio, std.sys.Process } fails { std.sys.IoError } {
+    let entry_kind = kind
+    if kind == .Symlink {
+        if scan.extracted { return }
+        entry_kind = link_kind(path) catch {
+            std.sys.IoError { kind: .NotFound, .. } => return,
+            std.sys.IoError { kind: .Other { code }, .. } if code == std.os.ELOOP => return,
+            e => fail e,
+        }
+        if entry_kind == .Dir && (!opts.select.follow || !opts.select.recurse ||
+            excluded_directory(path, std.path.file_name(path) ?? "", opts.select)) { return }
+    }
+    if entry_kind == .Dir {
+        if opts.select.follow {
+            let real = std.sys.Fs.resolve(path)?
+            if scan.ancestors.contains(real) { return }
+            scan.ancestors.push(real)
+        }
+        for entry in std.sys.Fs.list(path)? {
+            let child = if path.ends_with("/") { "$path${entry.name}" } else { "$path/${entry.name}" }
+            if entry.kind != .Dir && opts.select.excluded.contains(entry.name) { continue }
+            if entry.kind == .Dir && (!opts.select.recurse || excluded_directory(child, entry.name, opts.select)) { continue }
+            visit(move child, entry.kind, opts.select.max_bytes, opts, mut scan)?
+        }
+        if opts.select.follow { let _ = scan.ancestors.pop() ?? "" }
+    } else if entry_kind == .File {
+        scan.pending.push(InputFile { path: move path, limit })
+        if scan.pending.len() == 1024 { flush(mut scan, opts)? }
+    }
+}
+
+priv fn process(file: InputFile, opts: Options) -> SourceFile needs { std.sys.Fs, std.sys.Clock, std.sys.Process } fails { std.sys.IoError } {
+    if !candidate(file.path, opts) { return SourceFile {} }
+    let bytes = std.sys.Fs.read_regular_bounded(file.path, file.limit) catch {
+        std.sys.IoError { kind: .Invalid, .. } => return SourceFile {},
+        e => fail e,
+    }
+    if bytes.len() == 0 && file.limit != std.u64.MAX { return SourceFile {} }
+    count_bytes(file.path, std.bytes.Bytes.into_vec(move bytes), opts)?
+}
+
+priv fn candidate(path: str, opts: Options) -> bool {
+    if !selected_path(path, opts.select) || ((!opts.diff || opts.compare.count_diff) && !allowed_path(path, opts.select)) { return false }
+    if !opts.select.exclude_ext.is_empty() && opts.inventory.ignored.is_empty() && opts.inventory.found.is_empty() {
+        return !opts.select.exclude_ext.contains(std.path.extension(path) ?? "")
+    }
+    true
+}
+
+priv fn count_bytes(path: str, move data: Vec<u8>, opts: Options) -> SourceFile
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Process } fails { std.sys.IoError } {
+    if !opts.source_charset.is_empty() {
+        let source = std.text.ascii_lower_str(opts.source_charset).replace("-", "")
+        if source != "utf8" && source != "ascii" {
+            data = transcode(data, opts.source_charset, "UTF-8", opts.temp)?
+        }
+    }
+    timed_analysis(path, move data, opts)
+}
+
+priv fn timed_analysis(path: str, move data: Vec<u8>, opts: Options) -> SourceFile needs { std.sys.Clock } {
+    if opts.timeout == 0 { return analyse(path, move data, opts) }
+    let limit = TimeLimit { start: std.sys.Clock.now(), duration: opts.timeout }
+    let result = analyse(path, move data, opts)
+    check_time(limit) catch { Expired {} => return SourceFile { status: .TimedOut } }
+    result
+}
+
+priv fn analyse(path: str, move data: Vec<u8>, opts: Options) -> SourceFile {
+    let size = data.len()
+    if size == 0 { return SourceFile { status: .Empty } }
+    let key = if opts.unique { std.hash.xxh64(data, 0) } else { 0u64 }
+    if path.ends_with(".ino") && !std.bytes.is_valid_utf8(data) {
+        for i in 0..data.len() { if data[i] == 160 { data[i] = 32 } }
+    }
+    let source = decode(move data, opts.unicode, opts.read_binary)
+    if source.is_empty() { return SourceFile { status: .Binary } }
+    let ext = std.path.extension(path) ?? ""
+    if opts.select.exclude_ext.contains(ext) { return SourceFile { status: .Excluded } }
+    if opts.select.no_autogen {
+        let base = std.path.file_name(path) ?? ""
+        for name in GENERATED { if name == base { return SourceFile { status: .AutogenName } } }
+    }
+    let (name, fixed) = if opts.languages.autoconf && path.ends_with(".in") {
+        let template = path[0..(path.len()-3)].clone()
+        identify(template, std.path.extension(template) ?? "", source, opts.languages)
+    } else { identify(path, ext, source, opts.languages) }
+    if name.is_empty() { return SourceFile { status: .Unknown } }
+    if opts.select.no_autogen && name == "C# Generated" { return SourceFile { status: .GeneratedCS } }
+    let status = file_status(name, ext, source, opts.select)
+    if status != .Counted {
+        return SourceFile { language: name, text: source, key, size, status }
+    }
+    let rules = syntax(name)
+    let custom: Option<u64> = for i in 0..opts.languages.custom.len() {
+        if opts.languages.custom[i].name == name && !opts.languages.custom[i].native { break Option.Some(i) }
+    } else { Option.None }
+    if opts.languages.doc_code { rules.docstrings = false }
+    rules.strip_strings = opts.languages.strip_strings
+    if custom is .None && !opts.languages.aware { conventional(name, mut rules) }
+    let pod = name == "Perl" && (source.contains("=cut") || source.contains("__DATA__") || source.contains("__END__"))
+    if !rules.lf_only && source.contains("\r") {
+        source = source.replace("\r\n", "\n").replace("\r", "\n")
+    }
+    if opts.select.leading > 0 || !opts.select.ignored.is_empty() {
+        source = filter_lines(source, name, ext, opts.select)
+    }
+    let mode = if opts.strip is .Some(_) || opts.stages { TraceMode.Classic }
+        else if !opts.diff { TraceMode.Totals }
+        else if opts.fmt.classic && !opts.languages.aware { TraceMode.Classic } else { TraceMode.Lines }
+    let trace = Trace { mode }
+    let n = if opts.files_only { Counts { files: 1 } }
+    else if custom is .Some(i) { count_custom(source, opts.languages.custom[i], opts.languages, mut trace) }
+    else if name == "Literate Idris" || (!fixed && path.ends_with(".lhs") &&
+        (source.starts_with(">") || source.contains("\n>") || source.contains("\\begin{code}"))) {
+        count_sections(source, false, mut trace)
+    } else if pod { count_sections(source, true, mut trace) }
+    else if opts.languages.aware { aware_count(source, name, rules, opts, mut trace) }
+    else { scan_language(source, name, rules, opts.select.no_autogen, mut trace) }
+    if n.code > 0 && !opts.languages.custom.is_empty() {
+        for def in opts.languages.custom {
+            if def.name != name || !def.specs.contains("rm_last_line") { continue }
+            n.code -= 1
+            n.comment += 1
+            let i = trace.kinds.len()
+            while i > 0 {
+                i -= 1
+                if trace.kinds[i] == .Code { trace.kinds[i] = .Comment; break }
+            }
+        }
+    }
+    let script = if custom is .Some(i) { source.starts_with("#!") && !opts.languages.custom[i].scripts.is_empty() }
+        else { shebang(name, source) }
+    if !pod && script && n.comment > 0 {
+        n.comment -= 1
+        n.code += 1
+        if !trace.kinds.is_empty() { trace.kinds[0] = .Code }
+    }
+    if !opts.unique && !opts.sloccount && mode == .Totals { source = "" }
+    SourceFile { language: name, text: source, key, size, status, counts: n, trace }
+}
+
+priv fn shebang(name: str, source: str) -> bool {
+    if !source.starts_with("#!") { return false }
+    match name {
+        "awk" | "C Shell" | "Korn Shell" | "Kermit" | "PHP" | "Raku" | "sed" | "dtrace" | "Crystal" | "Perl" | "Ruby" | "Python" | "Bourne Shell" | "Bourne Again Shell" | "make" | "zsh" => true,
+        _ => false,
+    }
+}
+
+priv fn flush(mut scan: Scan, opts: Options) needs { std.sys.Fs, std.tasks.Tasks, std.sys.Clock, std.sys.Stdio, std.sys.Process } fails { std.sys.IoError } {
+    if scan.pending.is_empty() { return }
+    let inputs = scan.pending.view_of()
+    let files: Vec<std.Result<SourceFile, std.sys.IoError>> = std.tasks.for_n_bounded(inputs.len, opts.workers) { i =>
+        std.Result.Ok(process(inputs[i], opts) catch { e => return std.Result.Err(e) })
+    }
+    let i: u64 = 0
+    for result in move files {
+        let path = std.mem.take(mut scan.pending[i].path)
+        i += 1
+        match move result {
+            .Ok(file) => {
+                if opts.progress > 0 && file.status == .Counted {
+                    scan.processed += 1
+                    if scan.processed % opts.progress == 0 { std.sys.Stdio.write_err_bytes("Counting:  ${scan.processed}\r")? }
+                }
+                merge(mut scan, move path, move file, opts)
+            },
+            .Err(e) => fail e,
+        }
+    }
+    scan.pending.clear()
+}
+
+// Repeated inputs and duplicate archive entries must not overwrite a JSON key.
+priv fn unique_path(mut names: Map<str, u64>, move path: str) -> str {
+    let next = names.get_cloned(path) ?? 0
+    if next == 0 && !reserved_key(path) {
+        names.insert(path.clone(), 1)
+        return move path
+    }
+    loop {
+        next += 1
+        let name = "$path#$next"
+        if names.contains(name) { continue }
+        names.insert(path.clone(), next)
+        names.insert(name.clone(), 1)
+        return name
+    }
+}
+
+priv fn merge(mut scan: Scan, move path: str, move file: SourceFile, opts: Options) {
+    if file.status == .TimedOut && opts.show_errors { scan.errors.push("Line count, exceeded timeout:  $path") }
+    if !opts.inventory.found.is_empty() || !opts.inventory.categorized.is_empty() || !opts.inventory.ignored.is_empty() {
+        log_candidate(mut scan.inventory, path, file, opts)
+    }
+    if file.language.is_empty() { return }
+    // cloc keeps the last recognised name in lexical order. A hash hit
+    // alone cannot suppress a file, even across parallel batches.
+    let index = scan.files.len()
+    if opts.unique {
+        let key = file.key
+        if scan.seen.get_view(key) is .Some(bucket) {
+            for i in 0..bucket.len() {
+                let prev = scan.files[bucket[i]]
+                if prev.text != file.text { continue }
+                let keep = prev.path.cmp(path) != .Less
+                if !opts.inventory.ignored.is_empty() {
+                    let dropped = if keep { path.clone() } else { prev.path.clone() }
+                    scan.inventory.duplicates.push((dropped, bucket[i]))
+                }
+                if keep { return }
+                index = bucket[i]
+                break
+            }
+        }
+        if index == scan.files.len() { scan.seen.push_entry(key, index) }
+    }
+    if opts.fmt.by_file || opts.diff || !file.trace.regions.is_empty() {
+        let label = if opts.fmt.classic && opts.fmt.encoding == .Json { path.replace("\"", "0x2b") } else { move path }
+        file.path = unique_path(mut scan.names, move label)
+    } else if opts.unique || opts.stages || opts.strip is .Some(_) || !opts.inventory.counted.is_empty() || !opts.inventory.unique.is_empty() ||
+        !opts.inventory.ignored.is_empty() { file.path = move path }
+    if index == scan.files.len() { scan.files.push(move file) }
+    else { scan.files[index] = move file }
+}

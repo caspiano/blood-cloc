@@ -70,3 +70,36 @@ priv fn ignored_suffix(name: str) -> str {
         _ => "",
     }
 }
+
+priv fn unknown_reason(path: str, status: FileStatus) -> str {
+    let name = std.path.file_name(path) ?? ""
+    if status == .AutogenName || ignored_name(name) { return "listed in $$Not_Code_Filename{$name}" }
+    let ext = ignored_suffix(name)
+    if !ext.is_empty() { return "listed in $$Not_Code_Extension{$ext}" }
+    "language unknown (#3)"
+}
+
+priv fn log_candidate(mut log: Inventory, path: str, file: SourceFile, opts: Options) {
+    if file.status == .Skipped { return }
+    if file.status != .Empty && file.status != .Binary && !opts.inventory.found.is_empty() {
+        log.found.push(path.clone())
+    }
+    if file.language.is_empty() && !opts.inventory.ignored.is_empty() {
+        let reason = match file.status {
+            .Empty => "zero sized file",
+            .TimedOut => "Line count, exceeded timeout",
+            .Binary => "binary file",
+            .Excluded => {
+                let ext = std.path.extension(path) ?? ""
+                "listed in $$Not_Code_Extension{$ext}"
+            },
+            .GeneratedCS => "--no-autogen ignores this auto-generated C# file",
+            _ => unknown_reason(path, file.status),
+        }
+        log.ignored.insert(path.clone(), reason)
+    }
+    if !file.language.is_empty() && !opts.inventory.categorized.is_empty() {
+        let sep = opts.fmt.delimiter
+        log.categorized.insert(path.clone(), "${file.size}$sep${file.language}$sep$path\n")
+    }
+}
