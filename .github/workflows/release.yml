@@ -1,0 +1,134 @@
+name: Build and release
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            host: macos-arm64
+          - runner: ubuntu-24.04
+            host: linux-x86_64
+          - runner: ubuntu-24.04-arm
+            host: linux-arm64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y rpm clang file xz-utils bzip2
+      - run: bash scripts/toolchain.sh "${{ matrix.host }}"
+      - name: Check and test
+        run: |
+          blood --version
+          blood pkg fetch
+          blood load .
+          blood check
+          blood lint --dead --entry bcloc.main
+          python3 tests/proofs.py
+          blood test --engine vm --skip-tag property --skip-tag native
+          blood test --engine vm --tag property --seeds 256
+          blood test --release --skip-tag property
+          blood build --release -o bcloc
+          python3 tests/cli.py ./bcloc
+          python3 tests/correctness.py ./bcloc
+          python3 tests/features.py ./bcloc
+          python3 tests/interactions.py ./bcloc
+      - name: Check annotated LineJudge cases
+        if: matrix.host == 'macos-arm64'
+        run: bash scripts/linejudge.sh
+      - name: Compare with cloc 2.10
+        if: matrix.host == 'macos-arm64'
+        run: bash scripts/compat.sh --live
+      - name: Package
+        run: |
+          version=$(./bcloc --version | cut -d' ' -f2)
+          if [[ $GITHUB_REF_TYPE == tag ]]; then
+            test "$GITHUB_REF_NAME" = "v$version"
+          fi
+          bash scripts/package.sh "${{ matrix.host }}" "$version"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.host }}
+          path: dist/*
+          if-no-files-found: error
+
+  assemble:
+    needs: build
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Verify release and generate Homebrew formula
+        run: |
+          archive=$(basename dist/*-macos-arm64.tar.gz)
+          version=${archive#bcloc-}
+          python3 scripts/release.py "${version%-macos-arm64.tar.gz}" "$GITHUB_REPOSITORY"
+          HOMEBREW_DEVELOPER=1 HOMEBREW_NO_AUTO_UPDATE=1 brew ruby tests/homebrew.rb
+          cd dist
+          shasum -a 256 -c SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release
+          path: dist/*
+
+  publish:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: assemble
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release
+          path: dist
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd dist
+          sha256sum -c SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+            --verify-tag --generate-notes --title "bcloc $GITHUB_REF_NAME" ./*
+
+  homebrew:
+    needs: publish
+    if: vars.HOMEBREW_TAP != ''
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ vars.HOMEBREW_TAP }}
+          ssh-key: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY }}
+          path: tap
+      - uses: actions/download-artifact@v4
+        with:
+          name: release
+          path: dist
+      - name: Update tap
+        run: |
+          mkdir -p tap/Formula
+          cp dist/bcloc.rb tap/Formula/
+          cd tap
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add Formula/bcloc.rb
+          git diff --cached --quiet || git commit -m "bcloc $GITHUB_REF_NAME"
+          git push
