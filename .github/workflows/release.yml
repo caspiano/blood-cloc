@@ -66,7 +66,7 @@ jobs:
 
   assemble:
     needs: build
-    runs-on: macos-15
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
         with:
@@ -77,12 +77,13 @@ jobs:
           merge-multiple: true
       - name: Verify release and generate Homebrew formula
         run: |
+          eval "$(/home/linuxbrew/.linuxbrew/bin/brew shellenv)"
           archive=$(basename dist/*-macos-arm64.tar.gz)
           version=${archive#bcloc-}
           python3 scripts/release.py "${version%-macos-arm64.tar.gz}" "$GITHUB_REPOSITORY"
           HOMEBREW_DEVELOPER=1 HOMEBREW_NO_AUTO_UPDATE=1 brew ruby tests/homebrew.rb
           cd dist
-          shasum -a 256 -c SHA256SUMS
+          sha256sum -c SHA256SUMS
       - uses: actions/upload-artifact@v4
         with:
           name: release
