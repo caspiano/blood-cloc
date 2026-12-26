@@ -8,18 +8,18 @@ The [runner](scripts/benchmark.py) tested bcloc, cloc and the command-line tools
 
 | Counter | 1,200 lines | 120,000 lines | 1,200,000 lines |
 | --- | ---: | ---: | ---: |
-| bcloc 0.1.0 | **2.52 ms** | **14.48 ms** | **9.94 ms** |
-| [loc 0.4.1](https://github.com/cgag/loc) | 2.89 ms | 40.28 ms | 14.14 ms |
-| [tokei 15.0.0](https://github.com/Aaronepower/tokei) | 4.23 ms | 49.22 ms | 14.21 ms |
-| [mezura 3.5.0](https://github.com/subamanis/mezura) | 7.09 ms | 68.42 ms | 21.09 ms |
-| [scc 4.1.0](https://github.com/boyter/scc) | 7.70 ms | 53.73 ms | 40.41 ms |
-| [gcloc 1.2.1](https://github.com/JoaoDanielRufino/gcloc) | 8.22 ms | 59.43 ms | 85.95 ms |
-| [gocloc 0.7.1](https://github.com/hhatto/gocloc) | 15.58 ms | 67.04 ms | 121.85 ms |
-| [SLOCCount 2.26](https://dwheeler.com/sloccount/) | 81.79 ms | 1,787.20 ms | 570.24 ms |
-| [Ohcount 4.0.0](https://github.com/blackducksoftware/ohcount) | 5.30 ms | 75.16 ms | 520.23 ms |
-| [cloc 2.10](https://github.com/AlDanial/cloc) | 67.74 ms | 397.90 ms | 1,933.16 ms |
-| [Unified Code Count 2018.07](https://github.com/cl0ne/Unified-Code-Counter) | 18.86 ms | 957.18 ms | 8,552.26 ms |
-| [sclc (trunk)](https://code.google.com/archive/p/sclc/) | 43.19 ms | 1,784.69 ms | 17,893.68 ms |
+| bcloc 0.2.0 | **3.66 ms** | **22.27 ms** | **6.72 ms** |
+| [loc 0.5.0](https://github.com/cgag/loc) | 4.19 ms | 31.61 ms | 10.87 ms |
+| [tokei 15.0.0](https://github.com/Aaronepower/tokei) | 5.34 ms | 29.93 ms | 10.59 ms |
+| [mezura 3.5.0](https://github.com/subamanis/mezura) | 10.15 ms | 49.94 ms | 15.35 ms |
+| [scc 4.1.0](https://github.com/boyter/scc) | 10.48 ms | 33.57 ms | 17.08 ms |
+| [gcloc 1.2.1](https://github.com/JoaoDanielRufino/gcloc) | 12.05 ms | 94.36 ms | 63.70 ms |
+| [gocloc 0.7.1](https://github.com/hhatto/gocloc) | 19.27 ms | 77.25 ms | 103.20 ms |
+| [SLOCCount 2.26](https://dwheeler.com/sloccount/) | 108.36 ms | 2,080.12 ms | 537.67 ms |
+| [Ohcount 4.0.0](https://github.com/blackducksoftware/ohcount) | 4.30 ms | 78.46 ms | 535.66 ms |
+| [cloc 2.10](https://github.com/AlDanial/cloc) | 87.00 ms | 458.74 ms | 1,992.12 ms |
+| [Unified Code Count 2018.07](https://github.com/cl0ne/Unified-Code-Counter) | 22.16 ms | 1,033.74 ms | 8,551.36 ms |
+| [sclc (trunk)](https://code.google.com/archive/p/sclc/) | 49.90 ms | 2,061.72 ms | 18,002.07 ms |
 
 All counters reported 600, 60,000 and 600,000 lines of code, except SLOCCount. It skipped JavaScript and reported 400, 40,000 and 400,000.
 
@@ -31,8 +31,8 @@ This comparison used 31 timed runs per tool after five warmups. Both counters re
 
 | Counter | 1,200 lines | 120,000 lines | 1,200,000 lines |
 | --- | ---: | ---: | ---: |
-| bcloc 0.1.0 | **1.87 ms** | **14.23 ms** | **4.44 ms** |
-| [loc 0.5.0](https://github.com/cgag/loc) | 2.48 ms | 51.37 ms | 8.17 ms |
+| bcloc 0.2.0 | **4.23 ms** | **19.42 ms** | **8.17 ms** |
+| [loc 0.5.0](https://github.com/cgag/loc) | 4.54 ms | 28.30 ms | 13.28 ms |
 
 The middle input has ten times as many files as the largest input. Both tools spend more time processing those files despite reading fewer lines.
 
@@ -42,15 +42,15 @@ A separate 31-run comparison varied only bcloc’s worker limit after five warmu
 
 | Workers | 12 files | 1,200 files | 120 files |
 | --- | ---: | ---: | ---: |
-| 1 | **0.75×** | 0.45× | 1.80× |
-| 2 | **0.75×** | 0.29× | 1.12× |
-| 3 | 0.77× | 0.24× | 0.88× |
-| 4 | 0.77× | **0.23×** | 0.75× |
-| 5 | 0.78× | 0.26× | 0.67× |
-| 6 (default) | 0.80× | 0.32× | **0.64×** |
-| 8 | 0.82× | 0.56× | **0.64×** |
+| 1 | **0.92×** | 0.86× | 1.35× |
+| 2 | 0.95× | 0.63× | 0.90× |
+| 3 | 0.95× | **0.62×** | 0.79× |
+| 4 | 0.96× | 0.67× | 0.72× |
+| 5 | 0.95× | 0.73× | 0.66× |
+| 6 (default) | 0.99× | 0.78× | 0.65× |
+| 8 | 1.00× | 0.91× | **0.61×** |
 
-For trees with many small files, try `bcloc --processes=4`. On the middle input this reduced the median from 14.18 to 10.17 ms. On the largest input it increased the median from 4.60 to 5.43 ms.
+With 1,200 small files, `bcloc --processes=3` reduced the median from 23.60 to 19.00 ms. With 120 large files, eight workers were fastest at 7.22 ms.
 
 ## Method
 
