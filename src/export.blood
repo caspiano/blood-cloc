@@ -1,0 +1,209 @@
+namespace bcloc
+
+priv fn literal_pattern(marker: str) -> str {
+    let out = ""
+    for i in 0..marker.len() {
+        let byte = marker.byte(i)
+        if byte < 128 && "\\.*+?^$$()[]{}|".contains(marker[i..(i+1)]) { out.push("\\") }
+        if byte < 128 { out.push(marker[i..(i+1)]) }
+        else { return marker.clone() }
+    }
+    out
+}
+
+priv fn line_filters(mut filters: Vec<str>, marker: str) {
+    let token = literal_pattern(marker)
+    filters.push("remove_matches ^\\s*$token")
+    filters.push("remove_inline ${token}.*$$")
+}
+
+// Express the scanner's line and block rules in cloc's definition vocabulary.
+priv fn filter_names(lang: str) -> Vec<str> {
+    match lang {
+        "COBOL" => ["remove_cobol_comments"],
+        "JCL" => ["remove_jcl_comments"],
+        "Civet" => ["call_parse_civet"],
+        "Fortran 77" => ["remove_f77_comments"],
+        "Fortran 90" | "Fortran 95" => ["remove_f77_comments", "remove_f90_comments", "remove_inline \\!.*$$"],
+        "Jupyter Notebook" => ["jupyter_nb", "remove_matches ^\\s*$$"],
+        "Modula3" => ["call_regexp_common Pascal"],
+        "F# Script" => ["call_regexp_common Pascal", "remove_matches ^\\s*//"],
+        "Smalltalk" => ["call_regexp_common Smalltalk"],
+        "Svelte" => ["rm_comments_in_strings ` /* */", "rm_comments_in_strings ' /* */", "rm_comments_in_strings \" /* */",
+            "rm_comments_in_strings \" // ", "remove_html_comments", "call_regexp_common C++"],
+        "Vuejs Component" => ["remove_html_comments", "rm_comments_in_strings \" /* */", "rm_comments_in_strings \" // ", "call_regexp_common C++"],
+        "Smarty" => ["smarty_to_C", "call_regexp_common C"],
+        "Slim" => ["remove_slim_block"],
+        "Haml" => ["remove_haml_block", "remove_html_comments", "remove_matches ^\\s*/\\s*\\S+", "remove_matches ^\\s*-#\\s*\\S+"],
+        "Hare" => ["rm_comments_in_strings \" // ", "remove_matches //.*$$"],
+        "OCaml" => ["rm_comments_in_strings \" (* *) 1", "remove_OCaml_comments"],
+        "TLA+" => ["remove_TLAPlus_generated_code", "remove_TLAPlus_comments"],
+        "Specman e" => ["pre_post_fix '> <'", "remove_between_general ^'> ^<'",
+            "rm_comments_in_strings \" /* */", "rm_comments_in_strings \" // ", "call_regexp_common C++",
+            "remove_matches ^\\s*--", "rm_last_line"],
+        "Literate Idris" => ["remove_matches ^[^>]"],
+        "diff" => ["remove_matches ^#", "remove_matches ^---", "remove_matches ^\\+\\+\\+", "remove_matches ^\\s"],
+        "Delphi Form" | "Pascal" => ["remove_between_regex \\{[^$$] }", "remove_between_general (* *)", "remove_matches ^\\s*//"],
+        "Imba" => ["remove_matches ^\\s*#\\s", "remove_between_regex ### ###"],
+        "Titanium Style Sheet" => ["remove_matches ^\\s*//", "remove_between_regex /[^/] [^/]/"],
+        "reStructuredText" => ["remove_between_regex ^\\.\\. ^[^ \\n\\t\\r\\f\\.]"],
+        "Org Mode" => ["remove_matches ^\\s*#\\s.*", "remove_between_general #+BEGIN_COMMENT #+END_COMMENT",
+            "remove_between_general #+begin_comment #+end_comment", "remove_between_regex ^\\*+\\s+COMMENT\\b.* ^\\*+\\s+(?!COMMENT\\b)"],
+        "Assembly" => {
+            let operations: Vec<str> = ["remove_matches ^\\s*#", "remove_matches ^\\s*;", "call_regexp_common C++"]
+            for marker in ["\\@", "\\|", "!", "--"] { operations.push("remove_matches ^\\s*$marker") }
+            for marker in [";", "\\@", "\\|", "!", "#", "--"] { operations.push("remove_inline $marker.*$$") }
+            operations.push("remove_matches ^\\*")
+            operations
+        },
+        "Haskell" | "DAML" | "Agda" | "Haskell Boot" | "Idris" | "dhall" | "Elm" => ["remove_haskell_comments >filename<"],
+        "Clojure" => ["remove_matches ^\\s*;", "remove_matches ^\\s*#_"],
+        "Rmd" => ["reduce_to_rmd_code_blocks", "remove_matches ^\\s*#", "remove_inline #.*$$"],
+        "PowerShell" => ["powershell_to_C", "call_regexp_common C", "remove_matches ^\\s*#", "remove_inline #.*$$"],
+        "DIET" | "Pug" => ["remove_pug_block", "remove_matches ^\\s*//", "remove_inline //.*$$"],
+        "JSP" | "JSP Tag Library Definition" => ["remove_html_comments", "call_regexp_common HTML",
+            "remove_jsp_comments", "remove_matches ^\\s*//", "add_newlines", "call_regexp_common C"],
+        "MXML" => ["remove_html_comments", "call_regexp_common HTML", "remove_matches ^\\s*//", "add_newlines", "call_regexp_common C"],
+        _ => syntax_filters(lang),
+    }
+}
+
+priv fn syntax_filters(lang: str) -> Vec<str> {
+    let rules = syntax(lang)
+    let filters: Vec<str> = []
+    match lang {
+        "Forth" => {
+            filters.push("remove_matches ^\\s*\\\\.*$$")
+            filters.push("Forth_paren_to_C")
+            rules = syntax("C++")
+        },
+        "Glimmer JavaScript" | "Glimmer TypeScript" => {
+            filters.push("remove_between_general {{! }}")
+            filters.push("remove_between_general <!-- -->")
+            rules.other_open = ""
+        },
+        "Razor" => filters.push("remove_between_general @* *@"),
+        "ASP.NET" => filters.push("call_regexp_common C"),
+        "Grails" | "Velocity Template Language" => {
+            filters.push("remove_html_comments")
+            filters.push("call_regexp_common HTML")
+            filters.push("remove_jsp_comments")
+            filters.push("add_newlines")
+            rules.other_open = ""
+        },
+        "xBase" | "xBase Header" | "Harbour" => {
+            for marker in ["\\&\\&", "\\*", "NOTE", "note", "Note"] { filters.push("remove_matches ^\\s*$marker") }
+            rules.other_line = ""
+        },
+        "SurrealQL" => filters.push("remove_matches ^\\s*#"),
+        "VHDL" => { rules.line = "//"; rules.other_line = "--" },
+        "Prolog" | "AnsProlog" => rules.other_line = "",
+        "Perl" => filters.push("remove_below ^__(END|DATA)__"),
+        "Lua" | "Luau" => {
+            for eq in ["=====", "====", "===", "==", "="] { filters.push("remove_between_general --[${eq}[ ]${eq}]") }
+        },
+        _ => (),
+    }
+    if lang == "Python" || lang == "Mojo" {
+        filters.push("remove_matches /\\*")
+        filters.push("remove_matches \\*/")
+        if lang == "Mojo" { filters.push("remove_matches ^\\s*#") }
+        filters.push("docstring_to_C")
+        filters.push("call_regexp_common C")
+        if lang == "Mojo" { filters.push("remove_inline #.*$$"); return filters }
+    } else if rules.docstrings && lang != "Julia" {
+        if rules.line == "#" { filters.push("remove_matches ^\\s*#") }
+        filters.push("docstring_to_C")
+        filters.push(if rules.line == "#" { "call_regexp_common C" } else { "call_regexp_common C++" })
+        if rules.line == "#" { filters.push("remove_inline #.*$$") }
+        return filters
+    }
+    if !rules.other_line.is_empty() { filters.push("remove_matches ^\\s*${literal_pattern(rules.other_line)}") }
+    if rules.open == "/*" {
+        if rules.line != "--" && lang != "SAS" {
+            if lang == "JavaScript" || lang.starts_with("Glimmer ") {
+                filters.push("rm_comments_in_strings ' /* */")
+                filters.push("rm_comments_in_strings ' // ")
+            }
+            filters.push("rm_comments_in_strings \" /* */")
+            if lang == "Go" { filters.push("rm_comments_in_strings [\"`] */* ") }
+            filters.push("rm_comments_in_strings \" // ")
+        }
+        filters.push(if rules.line == "//" { "call_regexp_common C++" } else { "call_regexp_common C" })
+    } else if rules.open == "<!--" {
+        filters.push("remove_html_comments")
+        filters.push("call_regexp_common HTML")
+    } else if !rules.open.is_empty() && (!rules.open.contains(" ") || lang == "liquid") {
+        filters.push("remove_between_general ${rules.open} ${rules.close}")
+    }
+    if rules.other_open == "/*" {
+        if lang == "Astro" { filters.push("rm_comments_in_strings \" /* */"); filters.push("rm_comments_in_strings \" // ") }
+        filters.push("call_regexp_common C++")
+        rules.line = ""
+    } else if rules.other_open == "<!--" { filters.push("remove_html_comments") }
+    else if !rules.other_open.is_empty() { filters.push("remove_between_general ${rules.other_open} ${rules.other_close}") }
+    if lang == "ECPP" { filters.push("call_regexp_common HTML") }
+    if lang == "Forth" { filters.push("remove_inline \\\\.*$$") }
+    if lang == "Go" { filters.push("remove_inline //.*$$") }
+    if lang == "PHP" { filters.push("remove_inline #.*$$") }
+    if !rules.line.is_empty() && (rules.line != "//" || rules.open != "/*") {
+        if lang == "F#" || lang == "F# Script" || lang == "Ada" || lang == "Futhark" {
+            filters.push("remove_matches ^\\s*${literal_pattern(rules.line)}")
+        } else { line_filters(mut filters, rules.line.trim()) }
+    }
+    if lang == "Perl" { filters.push("remove_below_above ^=(?:pod|over|head\\d+) ^=cut") }
+    if lang == "Raku" { filters.push("remove_below_above ^=head1 ^=cut") }
+    if lang == "Raku" || lang == "Ruby" { filters.push("remove_below_above ^=begin ^=end") }
+    if filters.is_empty() { filters.push("remove_matches ^\\s*$$") }
+    filters
+}
+
+priv fn explanation(language: str, languages: LanguageOptions) -> Option<str> {
+    let custom = for i in 0..languages.custom.len() {
+        if languages.custom[i].name == language { break Option.Some(i) }
+    } else { Option.None }
+    if custom is .None && (languages.only_custom || canonical_language(language) != language) { return .None }
+    let out = "$language\n"
+    for spec in filter_specs(language, languages) { out.push("    filter ${spec.replace(" ", "  ")}\n") }
+    let suffixes = catalogue_suffixes()
+    let extensions = if custom is .Some(i) { custom_suffixes(languages.custom[i]) }
+        else if language == "Blood" { "blood" } else if language == "JSONC" { "jsonc" }
+        else { suffixes.get_cloned(language) ?? "" }
+    out.push(LANGUAGE_HEADER)
+    if !extensions.is_empty() { out.push("    extensions: $extensions\n") }
+    .Some(out)
+}
+
+priv fn export_block(def: Definition) -> str {
+    let out = "${def.name}\n"
+    for spec in def.specs { out.push("    filter $spec\n") }
+    let extensions = def.extensions.clone()
+    extensions.sort()
+    for ext in extensions { out.push("    extension $ext\n") }
+    for name in def.names { out.push("    filename $name\n") }
+    for command in def.scripts { out.push("    script_exe $command\n") }
+    out.push("    3rd_gen_scale ${hundredths(def.scale, false)}\n")
+    if !def.continuation.is_empty() { out.push("    end_of_line_continuation ${def.continuation}\n") }
+    out
+}
+
+priv fn export_definitions(ambiguous: bool, languages: LanguageOptions) -> str {
+    let blocks: Vec<str> = []
+    let data = if languages.only_custom { "" } else { ASSOCIATIONS }
+    for entry in data.lines() {
+        let fields = entry.split("\t")
+        while fields.len() < 7 { fields.push("") }
+        let lang = fields[0]
+        let extensions = if fields[2] == "*" { fields[1].split(", ") }
+            else { std.text.split_whitespace(fields[2]) }
+        if ambiguous { for ext in std.text.split_whitespace(fields[3]) { extensions.push(ext.clone()) } }
+        blocks.push(export_block(Definition {
+            name: lang.clone(), specs: filter_names(lang), extensions,
+            names: std.text.split_whitespace(fields[4]), scripts: std.text.split_whitespace(fields[5]),
+            scale: scale_factor(lang), continuation: fields[6].clone(),
+        }))
+    }
+    for def in languages.custom { blocks.push(export_block(def)) }
+    blocks.sort()
+    std.text.join(blocks, "")
+}

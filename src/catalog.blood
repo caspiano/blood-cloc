@@ -1,0 +1,81 @@
+namespace bcloc
+
+priv fn catalogue_order(a: str, b: str) -> std.Ordering {
+    let order = std.text.ascii_lower_str(a).cmp(std.text.ascii_lower_str(b))
+    if order == .Equal { a.cmp(b) } else { order }
+}
+
+priv const LANGUAGE_HEADER: str = "Language                   Extension(s)\n--------------------       ----------------------------------------\n"
+
+priv fn catalogue_data() -> str { "$ASSOCIATIONS\n$DISPLAY_ONLY" }
+
+priv fn catalogue_suffixes(data: str = catalogue_data()) -> Map<str, str> {
+    let suffixes: Map<str, str> = Map.new()
+    for entry in data.lines() {
+        let fields = entry.split("\t")
+        if fields.len() >= 2 && !fields[1].is_empty() { suffixes.insert(fields[0].clone(), fields[1].clone()) }
+    }
+    suffixes
+}
+
+priv fn list_languages(filter: str, opts: Options) -> str {
+    let out = LANGUAGE_HEADER.clone()
+    let related = related_languages(filter)
+    let data = if opts.languages.only_custom {
+        if opts.fmt.classic { AMBIGUOUS_SUFFIXES } else { "" }
+    } else { related ?? catalogue_data() }
+    let rows = catalogue_suffixes(data)
+    if !opts.fmt.classic && !opts.languages.only_custom {
+        rows.insert("Blood", "blood")
+        rows.insert("JSONC", "jsonc")
+    }
+    for def in opts.languages.custom {
+        if def.extensions.is_empty() { continue }
+        let suffixes = custom_suffixes(def)
+        if rows.get_cloned(def.name) is .Some(extra) { suffixes.push(", $extra") }
+        rows.insert(def.name.clone(), suffixes)
+    }
+    let names = rows.keys()
+    names.sort_by(catalogue_order)
+    let group = catalogue_suffixes(related ?? "")
+    for name in names {
+        if !filter.is_empty() && !group.contains(name) && !std.text.eq_ignore_ascii_case(name, filter) { continue }
+        pad_label(mut out, name, 26, false)
+        out.push(" (${rows.get_cloned(name) ?? ""})\n")
+    }
+    out
+}
+
+priv fn list_extensions(filter: str, opts: Options) -> str fails { Usage } {
+    let out = "Extension       Language\n---------       --------------------\n"
+    let matcher: Option<regex.Matcher> = if filter.is_empty() { Option.None } else { .Some(pattern("(?i)$filter")?) }
+    let extensions: Map<str, str> = Map.new()
+    if !opts.languages.only_custom {
+        let catalogue = catalogue_suffixes()
+        for list in catalogue.values_view() {
+            for suffix in list.split(", ") { extensions.insert(suffix.clone(), extension_label(suffix)) }
+        }
+        for suffix in EXTRA_EXTENSIONS.split(", ") { extensions.insert(suffix.clone(), extension_label(suffix)) }
+    }
+    for def in opts.languages.custom {
+        for ext in def.extensions { extensions.insert(ext.clone(), def.name.clone()) }
+    }
+    if !opts.fmt.classic && !opts.languages.only_custom {
+        extensions.insert("blood", "Blood")
+        extensions.insert("jsonc", "JSONC")
+    }
+    let names = extensions.keys()
+    names.sort_by(catalogue_order)
+    for name in names {
+        if matcher is .Some(m) && !regex.is_match(m, name) { continue }
+        pad_label(mut out, name, 15, false)
+        out.push(" ${extensions.get_cloned(name) ?? ""}\n")
+    }
+    out
+}
+
+priv fn custom_suffixes(def: Definition) -> str {
+    let extensions = def.extensions.clone()
+    extensions.sort_by(catalogue_order)
+    std.text.join(extensions, ", ")
+}

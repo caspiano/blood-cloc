@@ -1,0 +1,6 @@
+namespace bcloc
+
+priv fn filter_specs(language: str, opts: LanguageOptions) -> Vec<str> {
+    for def in opts.custom { if def.name == language { return def.specs.clone() } }
+    filter_names(language)
+}

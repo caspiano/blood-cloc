@@ -18,3 +18,225 @@ priv struct Definition {
     scale: u64 = 100,
     continuation: str = "",
 }
+
+priv fn definitions(input: str, only_custom: bool, inline: bool, mut defs: Vec<Definition>) -> bool {
+    let skip = false
+    let known = false
+    for line in input.lines() {
+        let t = line.trim()
+        if t.is_empty() || t.starts_with("#") { continue }
+        if !line.starts_with(" ") && !line.starts_with("\t") {
+            skip = !only_custom && canonical_language(t) == t
+            if skip { known = true; continue }
+            if reserved_key(t) { return false }
+            for def in defs { if def.name == t { return false } }
+            defs.push(Definition { name: t.clone() })
+            continue
+        }
+        if skip { continue }
+        if defs.is_empty() { return false }
+        let i = defs.len() - 1
+        let words = std.text.split_whitespace(t)
+        if words.len() < 2 { return false }
+        let key = words[0]
+        let value = t[key.len()..t.len()].trim()
+        if key == "extension" {
+            for j in 1..words.len() {
+                if !only_custom {
+                    let builtin = lookup(words[j])
+                    if !builtin.is_empty() && builtin != defs[i].name { return false }
+                }
+                for def in defs { if def.extensions.contains(words[j]) { return false } }
+                defs[i].extensions.push(words[j].clone())
+            }
+        } else if key == "filename" {
+            for def in defs { if def.names.contains(value) { return false } }
+            defs[i].names.push(value.clone())
+        } else if key == "script_exe" {
+            for j in 1..words.len() { defs[i].scripts.push(words[j].clone()) }
+        } else if key == "end_of_line_continuation" {
+            defs[i].continuation = value.clone()
+            if value == "\\\\$$" { defs[i].rules.continuation = "\\" }
+            else { defs[i].rules.continue_pattern = .Some(pattern(value) catch { Usage { .. } => return false }) }
+        } else if key == "3rd_gen_scale" {
+            let factor = std.num.parse_f64(value) ?? 0.0
+            if !(factor > 0.0 && factor <= 100000.0) { return false }
+            defs[i].scale = (factor * 100.0 + 0.5).to_u64()
+        } else if key == "filter" { defs[i].specs.push(value.clone()) }
+        else { return false }
+    }
+    for def in mut defs {
+        if def.names.is_empty() && def.extensions.is_empty() && def.scripts.is_empty() && def.specs.is_empty() { return false }
+        if !compile_filters(inline, mut def) { return false }
+    }
+    known || !defs.is_empty()
+}
+
+priv fn block_rule(mut rules: Syntax, open: str, close: str) -> bool {
+    if rules.open == open && rules.close == close { return true }
+    if rules.open.is_empty() {
+        rules.open = open.clone()
+        rules.close = close.clone()
+    } else if rules.other_open.is_empty() {
+        rules.other_open = open.clone()
+        rules.other_close = close.clone()
+    } else { return false }
+    true
+}
+
+// Named filters such as jupyter_nb use the same language scanner as an
+// ordinary file. User-defined line patterns compile once, before any scan.
+priv fn compile_filters(inline: bool, mut def: Definition) -> bool {
+    if canonical_language(def.name) == def.name {
+        let builtin = filter_names(def.name)
+        if builtin.len() == def.specs.len() {
+            def.native = true
+            for i in 0..builtin.len() {
+                if builtin[i].trim() != def.specs[i] { def.native = false; break }
+            }
+            if def.native { return true }
+        }
+    }
+    for spec in def.specs {
+        let words = std.text.split_whitespace(spec)
+        if words.is_empty() { return false }
+        let key = words[0]
+        let args = spec[key.len()..spec.len()].trim()
+        match key {
+            "rm_comments_in_strings" => { if words.len() < 3 { return false } },
+            "smarty_to_C" => def.rules = syntax("Smarty"),
+            "remove_html_comments" => {
+                if !block_rule(mut def.rules, "<!--", "-->") { def.native = true }
+            },
+            "docstring_to_C" => {
+                def.rules.filter_docs = def.specs.contains("remove_matches /\\*") && def.specs.contains("remove_matches \\*/")
+                def.rules.triple = true
+                def.rules.docstrings = true
+            },
+            "remove_between_general" => {
+                if words.len() == 3 {
+                    if !block_rule(mut def.rules, words[1], words[2]) { def.native = true }
+                } else if args == "{% comment %} {% endcomment %}" {
+                    if !block_rule(mut def.rules, "{% comment %}", "{% endcomment %}") { return false }
+                } else { return false }
+            },
+            "call_regexp_common" => match args {
+                "C" | "C++" => {
+                    if !block_rule(mut def.rules, "/*", "*/") { def.native = true }
+                    if !def.rules.triple { def.rules.quotes = "" }
+                    def.rules.paired = true
+                    if args == "C++" { def.rules.line = "//" }
+                },
+                "HTML" => {
+                    if !block_rule(mut def.rules, "<!--", "-->") { def.native = true }
+                    def.rules.quotes = ""
+                },
+                "Pascal" => def.rules = syntax("Modula3"),
+                "Smalltalk" => def.rules = syntax(args),
+                _ => return false,
+            },
+            "remove_matches" | "remove_inline" | "replace_regex" => {
+                if args.is_empty() { return false }
+                let replace = key == "replace_regex"
+                let expression = if replace { words[1].clone() } else { args.clone() }
+                let matcher = pattern(expression) catch {
+                    Usage { .. } if expression == "^\\s*\\47" => pattern("^\\s*'") catch { Usage { .. } => return false },
+                    Usage { .. } if expression == "^\\s*\\x{c2ab}{3}" => pattern("^\\s*«{3}") catch { Usage { .. } => return false },
+                    Usage { .. } => return false,
+                }
+                if key == "remove_inline" && !inline { continue }
+                let replacement = if replace { args[words[1].len()..args.len()].trim() } else { "" }
+                def.filters.push(Filter { pattern: matcher, whole: key == "remove_matches", replace: replacement.clone() })
+            },
+            "Forth_paren_to_C" | "add_newlines" | "call_parse_civet" | "docstring_rm_comments"
+            | "elixir_doc_to_C" | "jupyter_nb" | "powershell_to_C" | "pre_post_fix"
+            | "reduce_to_rmd_code_blocks" | "remove_OCaml_comments" | "remove_TLAPlus_comments"
+            | "remove_TLAPlus_generated_code" | "remove_above" | "remove_below" | "remove_below_above"
+            | "remove_between_regex" | "remove_cobol_comments" | "remove_f77_comments" | "remove_f90_comments"
+            | "remove_haml_block" | "remove_haskell_comments" | "remove_jcl_comments" | "remove_jsp_comments"
+            | "remove_pug_block" | "remove_slim_block" | "replace_between_regex" => def.native = true,
+            "rm_last_line" => (),
+            _ => return false,
+        }
+    }
+    !def.native || canonical_language(def.name) == def.name
+}
+
+priv fn definition_for(path: str, defs: Vec<Definition>) -> str {
+    let name = std.path.file_name(path) ?? ""
+    let best = ""
+    let longest: u64 = 0
+    for def in defs {
+        if def.names.contains(name) { return def.name.clone() }
+        for ext in def.extensions {
+            if ext.len() <= longest || ext.len() > name.len() || !name.ends_with(ext) { continue }
+            let start = name.len() - ext.len()
+            if start > 0 && name.byte(start-1) == 46 {
+                longest = ext.len()
+                best = def.name.clone()
+            }
+        }
+    }
+    best
+}
+
+priv fn apply_filters(line: str, filters: Vec<Filter>) -> str {
+    let text = line.clone()
+    for filter in filters {
+        if filter.whole {
+            if regex.is_match(filter.pattern, text) { return "" }
+            continue
+        }
+        let spans = regex.find_all(filter.pattern, text)
+        let pos: u64 = 0
+        let out = ""
+        for i in 0..spans.len() {
+            let span = spans[i]
+            out.push(text[pos..span.lo])
+            out.push(filter.replace)
+            pos = span.hi
+        }
+        out.push(text[pos..text.len()])
+        text = move out
+    }
+    text
+}
+
+// Lines emptied by a filter count as comments. Blank input stays blank.
+priv fn count_custom(source: str, def: Definition, opts: LanguageOptions, mut trace: Trace) -> Counts {
+    let rules = def.rules
+    rules.strip_strings = opts.strip_strings
+    if opts.doc_code { rules.filter_docs = false; rules.docstrings = false }
+    if rules.filter_docs { return count_lines(source, rules, mut trace) }
+    if def.filters.is_empty() {
+        if rules.strip_strings && rules.paired { return stateful(mask_comments(source, def.name), rules, mut trace) }
+        return count_lines(source, rules, mut trace)
+    }
+    let text = ""
+    let comments: Vec<u64> = []
+    let i: u64 = 0
+    for line in source.lines() {
+        if !line.trim().is_empty() {
+            let filtered = apply_filters(line, def.filters)
+            if filtered.trim().is_empty() { comments.push(i) }
+            else { text.push(filtered) }
+        }
+        text.push("\n")
+        i += 1
+    }
+    if comments.is_empty() { return count_lines(text, rules, mut trace) }
+    // Continuations can give a filtered line a nonblank classification.
+    let filtered = Trace { mode: if trace.mode == .Classic { TraceMode.Classic } else { TraceMode.Lines } }
+    let n = count_lines(text, rules, mut filtered)
+    for index in comments {
+        match filtered.kinds[index] {
+            .Comment => continue,
+            .Blank => n.blank -= 1,
+            .Code => n.code -= 1,
+        }
+        filtered.kinds[index] = .Comment
+        n.comment += 1
+    }
+    if trace.mode != .Totals { trace = move filtered }
+    n
+}

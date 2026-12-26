@@ -28,3 +28,9 @@ priv struct Output {
     hide_rate: bool = false,
     file: str = "",
 }
+
+priv fn pad_label(mut out: str, name: str, width: u64, terminal: bool) {
+    out.push(name)
+    let length = if terminal { std.text.str_width(name) } else { name.len() }
+    if width > length { out.push(std.text.repeat(" ", width-length)) }
+}

@@ -20,3 +20,53 @@ priv enum FileStatus {
     Skipped, Empty, TimedOut, Binary, Unknown, Excluded, AutogenName, GeneratedCS, GeneratedGo, Content(u64),
     ExcludedLanguage, OtherLanguage, OtherExtension, Counted,
 }
+
+priv fn file_status(lang: str, ext: str, text: str, opts: Selection) -> FileStatus {
+    if opts.exclude_content is .Some(rule) {
+        let number: u64 = 0
+        for line in text.lines() {
+            number += 1
+            if regex.is_match(rule.pattern, line) { return .Content(number) }
+        }
+    } else if opts.include_content is .Some(rule) {
+        let found = for line in text.lines() {
+            if regex.is_match(rule.pattern, line) { break true }
+        } else { false }
+        if !found { return .Content(0) }
+    }
+    if opts.no_autogen && lang == "Go" && generated_go(text) { return .GeneratedGo }
+    if !opts.include_ext.is_empty() && !opts.include_ext.contains(ext) { return .OtherExtension }
+    if opts.exclude_lang.contains(lang) { return .ExcludedLanguage }
+    if opts.include_lang.is_empty() { return .Counted }
+    for name in opts.include_lang {
+        if std.text.eq_ignore_ascii_case(name, lang) { return .Counted }
+    }
+    .OtherLanguage
+}
+
+priv fn ignored_name(name: str) -> bool {
+    match name {
+        "AUTHORS" | "BUGS" | "Changelog" | "ChangeLog" | "Changes" | "CHANGES" | "COPYING" |
+        "DESCRIPTION" | ".cvsignore" | "Entries" | "FAQ" | "INSTALL" | "MAINTAINERS" |
+        "MD5SUMS" | "NAMESPACE" | "NEWS" | "readme" | "Readme" | "README" | "README.tk" |
+        "Repository" | "Root" | "TODO" => true,
+        _ => false,
+    }
+}
+
+priv fn ignored_suffix(name: str) -> str {
+    if name.ends_with(".o.cmd") { return "o.cmd" }
+    if name.ends_with(".o.d") { return "o.d" }
+    let ext = std.path.extension(name) ?? ""
+    if name.starts_with(".") && ext.is_empty() { ext = name[1..name.len()].clone() }
+    match ext {
+        "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "a" | "ad" | "afm" |
+        "arc" | "arj" | "au" | "bak" | "bdf" | "bmp" | "bz2" | "csv" | "desktop" |
+        "dic" | "doc" | "elc" | "eps" | "fig" | "gif" | "gz" | "h5" | "hdf" | "in" |
+        "jpg" | "kdelnk" | "man" | "mf" | "mp3" | "n" | "o" | "pbm" | "pdf" | "pfb" |
+        "png" | "ppt" | "pptx" | "ps" | "sgm" | "sgml" | "so" | "Tag" | "tfm" | "tgz" |
+        "tiff" | "tsv" | "vf" | "wav" | "xbm" | "xls" | "xlsx" | "xpm" | "Y" | "Z" |
+        "zip" | "gitattributes" | "gitignore" | "gitmodules" => ext,
+        _ => "",
+    }
+}
