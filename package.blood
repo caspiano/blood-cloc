@@ -1,0 +1,5 @@
+Package {
+    name: "bcloc"
+    entry: "bcloc.main"
+    deps: [Dep { name: "regex", source: .Blood }]
+}
