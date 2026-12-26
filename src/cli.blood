@@ -1,0 +1,78 @@
+namespace bcloc
+
+priv struct Mapping {
+    language: str,
+    extension: str = "",
+}
+
+priv struct DiffOptions {
+    alignment: str = "",
+    git_all: bool = false,
+    ignore_case: bool = false,
+    ignore_space: bool = false,
+    pair_list: str = "",
+    list_diff: bool = false,
+    count_diff: bool = false,
+    diff_timeout: u64 = 10000000000,
+}
+
+priv struct Options {
+    languages: LanguageOptions = LanguageOptions {},
+    compare: DiffOptions = DiffOptions {},
+    fmt: Output = Output {},
+    config: str = "",
+    select: Selection = Selection {},
+    inventory: ListFiles = ListFiles {},
+    sql: Sql = Sql {},
+    files_only: bool = false,
+    stages: bool = false,
+    catalogue: Option<Catalogue> = .None,
+    quiet: bool = false,
+    verbosity: u64 = 0,
+    remove_inline: bool = false,
+    show_errors: bool = false,
+    workers: u64 = 6,
+    progress: u64 = 0,
+    timeout: u64 = 0,
+    git: bool = false,
+    diff: bool = false,
+    sum_reports: bool = false,
+    vcs: str = "",
+    submodules: bool = false,
+    skip_archive: Option<regex.Matcher> = .None,
+    extract: str = "",
+    scratch: str = "",
+    sloccount: bool = false,
+    windows: bool = false,
+    lists: Vec<str> = [],
+    stdin_name: str = "",
+    unique: bool = true,
+    strip: Option<Strip> = .None,
+    original_dir: bool = false,
+    unicode: bool = false,
+    read_binary: bool = false,
+    source_charset: str = "",
+    temp: str = "",
+}
+
+priv enum Catalogue {
+    Languages(str),
+    Extensions(str),
+    Explain(str),
+    Export(str, bool),
+}
+
+priv enum Command {
+    Print(str),
+    Count(Options, Vec<str>),
+}
+
+priv struct Usage { message: str }
+
+priv fn reserved_key(name: str) -> bool {
+    name == "header" || name == "SUM" || name == "regions"
+}
+
+priv fn append_list(mut values: Vec<str>, value: str) {
+    for item in value.split(",") { values.push(item.clone()) }
+}

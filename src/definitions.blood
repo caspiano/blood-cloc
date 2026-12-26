@@ -1,0 +1,20 @@
+namespace bcloc
+
+priv struct Filter {
+    pattern: regex.Matcher,
+    whole: bool,
+    replace: str = "",
+}
+
+priv struct Definition {
+    name: str,
+    extensions: Vec<str> = [],
+    names: Vec<str> = [],
+    scripts: Vec<str> = [],
+    specs: Vec<str> = [],
+    rules: Syntax = Syntax {},
+    native: bool = false,
+    filters: Vec<Filter> = [],
+    scale: u64 = 100,
+    continuation: str = "",
+}

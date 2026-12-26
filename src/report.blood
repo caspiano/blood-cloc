@@ -1,0 +1,30 @@
+namespace bcloc
+
+priv struct Row {
+    label: str,
+    language: str = "",
+    counts: Counts,
+    scale: Scale = Scale {},
+}
+
+@derive(Copy, Eq)
+priv enum Encoding { Text, Json, Csv, Yaml, Xml, Markdown, Sql }
+
+priv struct Output {
+    encoding: Encoding = .Text,
+    charset: str = "",
+    classic: bool = false,
+    third: bool = false,
+    factors: Map<str, u64> = Map.new(),
+    numbered: u64 = 0,
+    thousands: str = "",
+    delimiter: str = ",",
+    xsl: str = "",
+    percent: Percent = .None,
+    cutoff: Option<Cutoff> = .None,
+    by_file: bool = false,
+    both: bool = false,
+    sum_one: bool = false,
+    hide_rate: bool = false,
+    file: str = "",
+}

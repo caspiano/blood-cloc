@@ -45,3 +45,19 @@ priv fn transcode(data: [u8], from_name: str, to_name: str, temp: str) -> Vec<u8
     if result.status != .Code(0) || result.truncated { fail invalid("iconv $from_name to $to_name") }
     result.stdout
 }
+
+priv fn write_output(path: str, text: str, fmt: Output) needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+    if fmt.charset.is_empty() { return std.sys.Fs.write_atomic(path, text)? }
+    if encode_text(text, fmt.charset, fmt.classic) is .Some(bytes) { return std.sys.Fs.write_atomic(path, bytes)? }
+    let source = if fmt.classic { "ISO-8859-1" } else { "UTF-8" }
+    let temp = std.sys.temp_dir()
+    let output = transcode(text, source, fmt.charset, temp) catch {
+        e => {
+            if !fmt.classic { fail e }
+            let escaped = encode_text(text, "ascii", true) ?? []
+            if escaped.len() <= text.len() { fail e }
+            transcode(escaped, source, fmt.charset, temp)?
+        },
+    }
+    std.sys.Fs.write_atomic(path, output)?
+}

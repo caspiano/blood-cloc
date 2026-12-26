@@ -1,0 +1,7 @@
+namespace bcloc
+
+@derive(Copy)
+priv struct Scale {
+    factor: u64 = 100,
+    equivalent: u64 = 0,
+}

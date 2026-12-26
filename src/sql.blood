@@ -1,0 +1,10 @@
+namespace bcloc
+
+@derive(Copy, Eq)
+priv enum SqlStyle { SQLite, Named, Oracle }
+
+priv struct Sql {
+    project: str = "",
+    style: SqlStyle = .SQLite,
+    append: bool = false,
+}

@@ -1,0 +1,158 @@
+namespace bcloc
+
+priv struct Patterns {
+    include: Vec<regex.Matcher> = [],
+    exclude: Vec<regex.Matcher> = [],
+}
+
+priv struct ContentMatch {
+    pattern: regex.Matcher,
+    text: str,
+}
+
+priv struct IgnoreLines {
+    languages: Vec<str>,
+    pattern: regex.Matcher,
+}
+
+priv struct Selection {
+    excluded: Vec<str> = [".git", ".hg", ".svn", ".bzr", ".cvs", ".snapshot", ".venv", ".metadata_cache"],
+    include_ext: Vec<str> = [],
+    exclude_ext: Vec<str> = [],
+    include_lang: Vec<str> = [],
+    exclude_lang: Vec<str> = [],
+    no_autogen: bool = false,
+    files: Patterns = Patterns {},
+    directories: Patterns = Patterns {},
+    include_content: Option<ContentMatch> = .None,
+    exclude_content: Option<ContentMatch> = .None,
+    fullpath: bool = false,
+    follow: bool = false,
+    recurse: bool = true,
+    max_bytes: u64 = 104857600,
+    exclude_lists: Vec<str> = [],
+    excluded_paths: Vec<str> = [],
+    leading: u64 = 0,
+    leading_ext: Vec<str> = [],
+    ignored: Vec<IgnoreLines> = [],
+}
+
+priv fn pattern(value: str) -> regex.Matcher fails { Usage } {
+    regex.Matcher.compile(value, regex.CompileOptions { budget: .Runtime }) catch {
+        _ => fail Usage { message: "invalid or unsupported regular expression $value" }
+    }
+}
+
+priv fn ignore_lines(value: str) -> IgnoreLines fails { Usage } {
+    let end = value.find("|") ?? value.len()
+    if end == 0 || end+1 >= value.len() {
+        fail Usage { message: "expected --ignore-regex=LANG[,LANG]|PATTERN" }
+    }
+    let languages: Vec<str> = []
+    append_list(mut languages, value[0..end].clone())
+    IgnoreLines { languages, pattern: pattern(value[(end+1)..value.len()])? }
+}
+
+priv fn skip_leading(mut selection: Selection, value: str) fails { Usage } {
+    let end = value.find(",") ?? value.len()
+    selection.leading = std.num.parse_u64(value[0..end]) catch {
+        _ => fail Usage { message: "expected --skip-leading=N[,EXT,...]" }
+    }
+    if end < value.len() { append_list(mut selection.leading_ext, value[(end+1)..value.len()].clone()) }
+}
+
+priv fn selected(rules: Patterns, text: str) -> bool {
+    for matcher in rules.exclude { if regex.is_match(matcher, text) { return false } }
+    if rules.include.is_empty() { return true }
+    for matcher in rules.include { if regex.is_match(matcher, text) { return true } }
+    false
+}
+
+priv fn excluded_directory(path: str, name: str, opts: Selection) -> bool {
+    if opts.excluded.contains(name) { return true }
+    for matcher in opts.directories.exclude {
+        if !opts.follow {
+            if regex.is_match(matcher, path) { return true }
+        } else if opts.fullpath {
+            if matcher.matches(path) { return true }
+        } else if regex.is_match(matcher, name) { return true }
+    }
+    false
+}
+
+// Git and archives supply flat lists. Apply the same directory rules as a walk.
+priv fn excluded_path(path: str, opts: Selection) -> bool {
+    let start: u64 = 0
+    for i in 0..path.len() {
+        if path.byte(i) == 47 {
+            if excluded_directory(path[0..i], path[start..i], opts) { return true }
+            start = i+1
+        }
+    }
+    false
+}
+
+priv fn allowed_path(path: str, selection: Selection) -> bool {
+    if !selection.excluded_paths.is_empty() {
+        let clean = std.path.normalize(path)
+        for skip in selection.excluded_paths {
+            if clean == skip || clean.starts_with("$skip/") { return false }
+        }
+    }
+    true
+}
+
+priv fn selected_path(path: str, selection: Selection) -> bool {
+    if !selection.directories.include.is_empty() {
+        let parent = std.path.parent(path) ?? "."
+        let found = for matcher in selection.directories.include {
+            if regex.is_match(matcher, parent) || regex.is_match(matcher, "$parent/") { break true }
+        } else { false }
+        if !found { return false }
+    }
+    if selection.files.include.is_empty() && selection.files.exclude.is_empty() { return true }
+    if selection.fullpath { return selected(selection.files, path) }
+    selected(selection.files, std.path.file_name(path) ?? path)
+}
+
+priv fn filter_lines(s: str, language: str, ext: str, selection: Selection) -> str {
+    let skip = if selection.leading_ext.is_empty() || selection.leading_ext.contains(ext) { selection.leading } else { 0u64 }
+    let out = ""
+    for line in s.lines() {
+        if skip > 0 { skip -= 1; continue }
+        let ignored = for rule in selection.ignored {
+            if (rule.languages.contains("*") || rule.languages.contains(language)) && regex.is_match(rule.pattern, line) {
+                break true
+            }
+        } else { false }
+        if !ignored { out.push(line); out.push("\n") }
+    }
+    out
+}
+
+priv const GENERATED: [str; 38] = [
+    "aclocal.m4", "announce-gen", "autogen.sh", "bootstrap", "compile", "config.guess", "config.h.in",
+    "config.rpath", "config.status", "config.sub", "configure", "configure.in", "depcomp", "gendocs.sh",
+    "gitlog-to-changelog", "git-version-gen", "gnupload", "gnu-web-doc-update", "install-sh", "libtool",
+    "libtool.m4", "link-warning.h", "ltmain.sh", "lt~obsolete.m4", "ltoptions.m4", "ltsugar.m4", "ltversion.in",
+    "ltversion.m4", "Makefile.in", "mdate-sh", "missing", "mkinstalldirs", "test-driver", "texinfo.tex",
+    "update-copyright", "useless-if-before-free", "vc-list-files", "ylwrap",
+]
+
+priv fn generated_names(classic: bool) -> str {
+    let tool = if classic { "cloc" } else { "bcloc" }
+    let out = "$tool will ignore these ${GENERATED.len} files with --no-autogen:\n"
+    for name in GENERATED { out.push("    $name\n") }
+    out.push("Additionally, Go files with '// Code generated by .* DO NOT EDIT.'\non the first line are ignored.\n")
+    out
+}
+
+priv fn generated_go(source: str) -> bool {
+    for line in source.lines() {
+        let words = std.text.split_whitespace(line)
+        let n = words.len()
+        return n >= 7 && words[0] == "//" && words[1] == "Code" && words[2] == "generated" &&
+            words[n-3] == "DO" && words[n-2] == "NOT" && words[n-1] == "EDIT."
+    }
+    false
+}

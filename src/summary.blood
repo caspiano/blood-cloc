@@ -1,0 +1,100 @@
+namespace bcloc
+
+@derive(Copy, Eq)
+priv enum Percent { None, Code, CodeComments, CodeBlanks, Lines, Columns }
+
+priv fn percent_mode(value: str) -> Percent fails { Usage } {
+    match value {
+        "c" => .Code,
+        "cm" => .CodeComments,
+        "cb" => .CodeBlanks,
+        "cmb" => .Lines,
+        "t" => .Columns,
+        _ => fail Usage { message: "expected --by-percent c, cm, cb, cmb or t" },
+    }
+}
+
+// Integer hundredths let the numbered tables add the displayed percentages.
+priv fn percentage(value: u64, base: u64) -> u64 {
+    if base == 0 { return 0 }
+    let scaled = value * 10000
+    let n = scaled / base
+    let rest = scaled % base
+    if rest > base-rest || (rest == base-rest && n % 2 == 1) { n += 1 }
+    n
+}
+
+priv fn scaled(n: Counts, total: Counts, mode: Percent, sum: bool) -> Counts {
+    let base = match mode {
+        .None => return n,
+        .Code => n.code,
+        .CodeComments => n.code + n.comment,
+        .CodeBlanks => n.code + n.blank,
+        .Lines => n.code + n.comment + n.blank,
+        .Columns => {
+            if sum { return Counts { files: n.files, blank: 10000, comment: 10000, code: 10000 } }
+            return Counts { files: n.files, blank: percentage(n.blank, total.blank),
+                comment: percentage(n.comment, total.comment), code: percentage(n.code, total.code) }
+        },
+    }
+    Counts { files: n.files, blank: percentage(n.blank, base), comment: percentage(n.comment, base), code: percentage(n.code, base) }
+}
+
+priv fn number(n: u64, mode: Percent, trim: bool) -> str {
+    if mode == .None { return "$n" }
+    hundredths(n, trim)
+}
+
+priv fn hundredths(n: u64, trim: bool) -> str {
+    let fraction = n % 100
+    if trim && fraction == 0 { return "${n / 100}" }
+    if trim && fraction % 10 == 0 { return "${n / 100}.${fraction / 10}" }
+    if fraction < 10 { return "${n / 100}.0$fraction" }
+    "${n / 100}.$fraction"
+}
+
+priv fn values(n: Counts, total: Counts, mode: Percent, sum: bool) -> [str; 4] {
+    let v = scaled(n, total, mode, sum)
+    ["${n.files}", number(v.blank, mode, false), number(v.comment, mode, false), number(v.code, mode, false)]
+}
+
+priv struct Cutoff {
+    metric: str,
+    threshold: f64,
+    percent: bool,
+}
+
+priv fn cutoff(value: str) -> Cutoff fails { Usage } {
+    let colon = value.find(":") ?? value.len()
+    let percent = value.ends_with("%")
+    let end = if percent { value.len()-1 } else { value.len() }
+    let metric = value[0..colon].clone()
+    if colon+1 >= end || (metric != "c" && metric != "m" && metric != "cm" && metric != "f") {
+        fail Usage { message: "expected --summary-cutoff=METRIC:N with c, m, cm or f" }
+    }
+    let threshold = std.num.parse_f64(value[(colon+1)..end]) ?? -1.0
+    if !(threshold >= 0.0) { fail Usage { message: "expected a nonnegative summary cutoff" } }
+    Cutoff { metric, threshold, percent }
+}
+
+priv fn measure(n: Counts, metric: str) -> f64 {
+    let number = match metric {
+        "c" => n.code,
+        "m" => n.comment,
+        "cm" => n.code + n.comment,
+        _ => n.files,
+    }
+    number.to_f64()
+}
+
+priv fn apply_cutoff(rows: Vec<Row>, total: Counts, limit: Cutoff) -> Vec<Row> {
+    let kept: Vec<Row> = []
+    let other = Counts {}
+    let threshold = if limit.percent { limit.threshold * measure(total, limit.metric) / 100.0 } else { limit.threshold }
+    for row in rows {
+        if row.label == "Other" || measure(row.counts, limit.metric) <= threshold { add(mut other, row.counts) }
+        else { kept.push(row.clone()) }
+    }
+    if other.files > 0 { kept.push(Row { label: "Other", counts: other }) }
+    kept
+}

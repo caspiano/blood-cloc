@@ -1,0 +1,22 @@
+namespace bcloc
+
+priv struct ListFiles {
+    found: str = "",
+    categorized: str = "",
+    unique: str = "",
+    counted: str = "",
+    ignored: str = "",
+}
+
+priv struct Inventory {
+    found: Vec<str> = [],
+    categorized: Map<str, str> = Map.new(),
+    ignored: Map<str, str> = Map.new(),
+    duplicates: Vec<(str, u64)> = [],
+}
+
+@derive(Copy, Eq)
+priv enum FileStatus {
+    Skipped, Empty, TimedOut, Binary, Unknown, Excluded, AutogenName, GeneratedCS, GeneratedGo, Content(u64),
+    ExcludedLanguage, OtherLanguage, OtherExtension, Counted,
+}

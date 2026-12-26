@@ -1,0 +1,15 @@
+namespace bcloc
+
+priv struct LanguageOptions {
+    fold_ext: bool = false,
+    definition: str = "",
+    only_custom: bool = false,
+    custom: Vec<Definition> = [],
+    force: Vec<Mapping> = [],
+    scripts: Map<str, str> = Map.new(),
+    no_ext: str = "",
+    autoconf: bool = false,
+    doc_code: bool = false,
+    strip_strings: bool = false,
+    aware: bool = false,
+}

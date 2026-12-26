@@ -1,0 +1,32 @@
+namespace bcloc
+
+priv struct SourceFile {
+    path: str = "",
+    language: str = "",
+    text: str = "",
+    counts: Counts = Counts {},
+    trace: Trace = Trace {},
+    key: u64 = 0,
+    size: u64 = 0,
+    status: FileStatus = .Skipped,
+}
+
+priv struct InputFile {
+    path: str,
+    limit: u64,
+}
+
+priv struct Scan {
+    files: Vec<SourceFile> = [],
+    pending: Vec<InputFile> = [],
+    seen: Map<u64, Vec<u64>> = Map.new(),
+    names: Map<str, u64> = Map.new(),
+    multiple: bool = false,
+    revision: bool = false,
+    ancestors: Vec<str> = [],
+    inventory: Inventory = Inventory {},
+    errors: Vec<str> = [],
+    processed: u64 = 0,
+    scratch: str = "",
+    extracted: bool = false,
+}
