@@ -88,7 +88,7 @@ Emit machine-readable output with `--json` (or `--csv`, `--yaml`, `--xml`, `--md
 $ bcloc --json --hide-rate scripts
 {"header" : {
   "cloc_url"           : "bcloc",
-  "cloc_version"       : "0.1.0",
+  "cloc_version"       : "0.2.0",
   "n_files"            : 9,
   "n_lines"            : 637},
 "Python" :{
