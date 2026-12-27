@@ -43,17 +43,11 @@ brew install caspiano/tap/bcloc
 
 **Arch Linux**
 
-Download the unsigned package for your architecture and verify its checksum before installing.
+Download the `.pkg.tar.zst` for your CPU from [Releases](https://github.com/caspiano/blood-cloc/releases/latest) and verify it against `SHA256SUMS`.
 
 ```sh
-base=https://github.com/caspiano/blood-cloc/releases/download/v0.2.0
-pkg="bcloc-bin-0.2.0-1-$(uname -m).pkg.tar.zst"
-curl -fLO "$base/$pkg" &&
-  curl -fsSL "$base/SHA256SUMS" | grep -F "  $pkg" | sha256sum -c - &&
-  sudo pacman -U "./$pkg"
+sudo pacman -U ./bcloc-bin-*-$(uname -m).pkg.tar.zst
 ```
-
-You can also run `makepkg -si` in [packaging/arch](packaging/arch) with `base-devel` installed.
 
 **Prebuilt packages** (`.deb`, `.rpm`, `.pkg.tar.zst`, tarballs and `SHA256SUMS`) are published on **[GitHub Releases](https://github.com/caspiano/blood-cloc/releases/latest)**.
 
