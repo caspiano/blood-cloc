@@ -1,6 +1,6 @@
 namespace bcloc
 
-priv const VERSION: str = "0.2.0"
+priv const VERSION: str = "0.2.1"
 
 priv fn prepare(mut opts: Options, mut paths: Vec<str>) needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env } fails { Usage, std.sys.IoError } {
     if !opts.source_charset.is_empty() { opts.temp = std.sys.temp_dir() }
