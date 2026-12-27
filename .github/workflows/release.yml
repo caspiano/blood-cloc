@@ -75,12 +75,17 @@ jobs:
         with:
           path: dist
           merge-multiple: true
-      - name: Verify release and generate Homebrew formula
+      - name: Build Arch packages and verify release assets
         run: |
           eval "$(/home/linuxbrew/.linuxbrew/bin/brew shellenv)"
           archive=$(basename dist/*-macos-arm64.tar.gz)
           version=${archive#bcloc-}
-          python3 scripts/release.py "${version%-macos-arm64.tar.gz}" "$GITHUB_REPOSITORY"
+          version=${version%-macos-arm64.tar.gz}
+          docker run --rm --network none \
+            -v "$PWD/packaging/arch:/arch:ro" -v "$PWD/dist:/dist" \
+            archlinux:base-devel@sha256:754e5935939a70ad97ee24578ecab61bd0d04575d9d6ad0a4063bda57c825d36 \
+            bash /arch/build.sh "$version"
+          python3 scripts/release.py "$version" "$GITHUB_REPOSITORY"
           HOMEBREW_DEVELOPER=1 HOMEBREW_NO_AUTO_UPDATE=1 brew ruby tests/homebrew.rb
           cd dist
           sha256sum -c SHA256SUMS

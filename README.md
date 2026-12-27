@@ -21,10 +21,10 @@ bcloc src scripts
 ```text
 Language      Files  Code  Comments  Blank  Lines
 Blood            42  7289        92    342   7723
-Python            4   327        46     52    425
+Python            4   329        46     52    427
 Bourne Shell      5   192         6     14    212
 
-Total            51  7808       144    408   8360
+Total            51  7810       144    408   8362
 ```
 
 ## Install
@@ -41,12 +41,26 @@ curl -fsSL https://github.com/caspiano/blood-cloc/releases/latest/download/insta
 brew install caspiano/tap/bcloc
 ```
 
-**Prebuilt packages** (`.deb`, `.rpm`, tarballs and `SHA256SUMS`) are published on **[GitHub Releases](https://github.com/caspiano/blood-cloc/releases/latest)**.
+**Arch Linux**
+
+Download the unsigned package for your architecture and verify its checksum before installing.
+
+```sh
+base=https://github.com/caspiano/blood-cloc/releases/download/v0.2.0
+pkg="bcloc-bin-0.2.0-1-$(uname -m).pkg.tar.zst"
+curl -fLO "$base/$pkg" &&
+  curl -fsSL "$base/SHA256SUMS" | grep -F "  $pkg" | sha256sum -c - &&
+  sudo pacman -U "./$pkg"
+```
+
+You can also run `makepkg -si` in [packaging/arch](packaging/arch) with `base-devel` installed.
+
+**Prebuilt packages** (`.deb`, `.rpm`, `.pkg.tar.zst`, tarballs and `SHA256SUMS`) are published on **[GitHub Releases](https://github.com/caspiano/blood-cloc/releases/latest)**.
 
 | Platform | Architecture | Packages |
 | --- | --- | --- |
 | macOS 15+ | Apple Silicon (`arm64`) | Shell installer, Homebrew, Tarball |
-| Linux (Ubuntu 24.04+ / glibc 2.39+) | `x86_64` (x86-64-v3), `arm64` | Shell installer, Homebrew, `.deb`, `.rpm`, Tarball |
+| Linux (Ubuntu 24.04+ / glibc 2.39+) | `x86_64` (x86-64-v3), `arm64` | Shell installer, Homebrew, `.deb`, `.rpm`, `.pkg.tar.zst`, Tarball |
 
 To build from source, see [CONTRIBUTING.md](CONTRIBUTING.md#build-and-test).
 
@@ -67,10 +81,44 @@ Run `bcloc` to scan the current directory, or pass files and directories to limi
 | Read standard input | `bcloc --stdin-name=app.py - < app.py` |
 | Print a repeatable cloc table | `bcloc --format cloc --hide-rate src` |
 
-- **Output formats**: Pass `--format` (`modern`, `cloc`, `json`, `csv`, `yaml`, `xml`, `md`, `sql`) or shortcuts like `--json` and `--csv`. Combine `--format cloc` with a shortcut (such as `--format cloc --json`) to keep cloc's headings and metadata. Add `--hide-rate` to omit timings.
-- **Writing files**: Pass `--out FILE` to save any report (for example `bcloc --format sql --out counts.sql src` for SQLite). The cloc spelling `--sql=counts.sql` also works.
-- **Syntax-aware mode**: `--syntax-aware` handles language rules such as nested Rust comments. For HTML, `--syntax-aware --json` also lists embedded JavaScript and CSS in `regions` (included in the file total).
-- **More options**: Run `bcloc --help` or `bcloc --help-all`, or read [counting rules and examples](CONTRIBUTING.md#counting-rules).
+For more options, run `bcloc --help` or `bcloc --help-all`. See [counting rules and examples](CONTRIBUTING.md#counting-rules) for details.
+
+### Output formats
+
+Choose a format with `--format` or use a shortcut.
+
+| Report | Format | Shortcut |
+| --- | --- | --- |
+| Terminal table | `modern` (default) | |
+| cloc table | `cloc` | |
+| JSON | `json` | `--json` |
+| CSV | `csv` | `--csv` |
+| YAML | `yaml` | `--yaml` |
+| XML | `xml` | `--xml` |
+| Markdown | `md` | `--md` |
+| SQLite statements | `sql` | |
+
+Use `--format cloc --json` to keep cloc’s headings and metadata in JSON. Add `--hide-rate` to omit timings.
+
+### Save a report
+
+Use `--out FILE` with any format. This command saves SQLite statements to `counts.sql`.
+
+```sh
+bcloc --format sql --out counts.sql src
+```
+
+The cloc shorthand is `bcloc --sql=counts.sql src`.
+
+### Syntax-aware counting
+
+Use `--syntax-aware` for language-specific rules such as nested Rust comments.
+
+```sh
+bcloc --syntax-aware --json index.html
+```
+
+For HTML, the `regions` field shows embedded JavaScript and CSS separately. The file total includes both.
 
 ## Examples
 
@@ -85,9 +133,9 @@ File                        Code  Comments  Blank  Lines
 scripts/extensions.py        131        12     23    166
 scripts/benchmark.py         120         3      9    132
 scripts/sonar_benchmark.py    44         1      8     53
-scripts/release.py            32        30     12     74
+scripts/release.py            34        30     12     76
 
-Total                        327        46     52    425
+Total                        329        46     52    427
 ```
 
 ### Export counts as JSON
@@ -100,10 +148,10 @@ bcloc --json --hide-rate scripts
 
 ```json
 {
-  "header": {"cloc_url": "bcloc", "cloc_version": "0.2.0", "n_files": 9, "n_lines": 637},
-  "Python": {"nFiles": 4, "blank": 52, "comment": 46, "code": 327},
+  "header": {"cloc_url": "bcloc", "cloc_version": "0.2.0", "n_files": 9, "n_lines": 639},
+  "Python": {"nFiles": 4, "blank": 52, "comment": 46, "code": 329},
   "Bourne Shell": {"nFiles": 5, "blank": 14, "comment": 6, "code": 192},
-  "SUM": {"blank": 66, "comment": 52, "code": 519, "nFiles": 9}
+  "SUM": {"blank": 66, "comment": 52, "code": 521, "nFiles": 9}
 }
 ```
 

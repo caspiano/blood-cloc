@@ -22,6 +22,8 @@ assets = [
     f"bcloc_{version}_arm64.deb",
     f"bcloc-{version}-1.aarch64.rpm",
     f"bcloc-{version}-1.x86_64.rpm",
+    f"bcloc-bin-{version}-1-aarch64.pkg.tar.zst",
+    f"bcloc-bin-{version}-1-x86_64.pkg.tar.zst",
 ]
 
 

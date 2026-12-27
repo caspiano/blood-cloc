@@ -1,0 +1,27 @@
+# Maintainer: Caspian Baska <email@caspian.computer>
+pkgname=bcloc-bin
+pkgver=0.2.0
+pkgrel=1
+pkgdesc='Count code, comments and blank lines by language'
+arch=('x86_64' 'aarch64')
+url='https://github.com/caspiano/blood-cloc'
+license=('MIT')
+depends=('glibc>=2.39')
+optdepends=('git: count tracked files and compare revisions'
+            'subversion: count files tracked by Subversion'
+            'bzip2: read .tar.bz2 archives'
+            'xz: read .tar.xz archives'
+            'gzip: read .tar.Z archives')
+provides=("bcloc=$pkgver")
+conflicts=('bcloc')
+options=('!strip' '!debug')
+source_x86_64=("$url/releases/download/v$pkgver/bcloc-$pkgver-linux-x86_64.tar.gz")
+source_aarch64=("$url/releases/download/v$pkgver/bcloc-$pkgver-linux-arm64.tar.gz")
+sha256sums_x86_64=('df22db192b31f2940c19f97f13417ecc2f01c0cac66ee3f167c5cc436d4a743d')
+sha256sums_aarch64=('a7700fa114994d709dd5237277bef63cb36c75dd059f80faa9d1cb3b4c6ee29f')
+
+package() {
+    install -Dm755 bcloc "$pkgdir/usr/bin/bcloc"
+    install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+    install -Dm644 -t "$pkgdir/usr/share/licenses/$pkgname/blood" licenses/blood/*
+}

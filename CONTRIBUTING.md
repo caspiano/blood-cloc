@@ -153,8 +153,10 @@ The [GitHub Actions workflow](.github/workflows/release.yml) builds macOS ARM64,
 1. Enable Actions in the GitHub repository. Check access to the `macos-15`, `ubuntu-24.04` and `ubuntu-24.04-arm` runners.
 2. For automatic Homebrew updates, create a tap repository with a default branch. Set `HOMEBREW_TAP` to `OWNER/homebrew-tap` in the Actions variables. Add a write-enabled deploy key to that tap and store its private key in the `HOMEBREW_TAP_DEPLOY_KEY` Actions secret. Leave the variable unset to skip this step.
 3. Set the version in [src/bcloc.blood](src/bcloc.blood). Review the license and run the tests.
-4. Inspect the `release` artifact. It contains three tarballs, two DEBs, two RPMs, `bcloc.rb` and `SHA256SUMS`.
+4. Inspect the `release` artifact. It contains three tarballs, two DEBs, two RPMs, two Arch packages, `install.sh`, `bcloc.rb` and `SHA256SUMS`.
 5. Tag the tested commit with its version, for example `git tag v0.1.0`. Push the tag with `git push origin v0.1.0`.
+
+The assemble job runs [makepkg](packaging/arch/build.sh) in an offline Arch container. It uses the two Linux tarballs from the build matrix and updates the version and checksums in a temporary copy of the [PKGBUILD](packaging/arch/PKGBUILD). To refresh the standalone recipe after publishing, update `pkgver` and both checksums from the release, then run `makepkg --printsrcinfo > .SRCINFO` in `packaging/arch`.
 
 After publication, the optional tap job writes `Formula/bcloc.rb`. It requires a tap that accepts direct pushes. A public release permits unauthenticated Homebrew downloads. For a tap named `OWNER/homebrew-tap`, use `brew install OWNER/tap/bcloc`.
 

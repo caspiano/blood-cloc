@@ -1,0 +1,24 @@
+pkgbase = bcloc-bin
+	pkgdesc = Count code, comments and blank lines by language
+	pkgver = 0.2.0
+	pkgrel = 1
+	url = https://github.com/caspiano/blood-cloc
+	arch = x86_64
+	arch = aarch64
+	license = MIT
+	depends = glibc>=2.39
+	optdepends = git: count tracked files and compare revisions
+	optdepends = subversion: count files tracked by Subversion
+	optdepends = bzip2: read .tar.bz2 archives
+	optdepends = xz: read .tar.xz archives
+	optdepends = gzip: read .tar.Z archives
+	provides = bcloc=0.2.0
+	conflicts = bcloc
+	options = !strip
+	options = !debug
+	source_x86_64 = https://github.com/caspiano/blood-cloc/releases/download/v0.2.0/bcloc-0.2.0-linux-x86_64.tar.gz
+	sha256sums_x86_64 = df22db192b31f2940c19f97f13417ecc2f01c0cac66ee3f167c5cc436d4a743d
+	source_aarch64 = https://github.com/caspiano/blood-cloc/releases/download/v0.2.0/bcloc-0.2.0-linux-arm64.tar.gz
+	sha256sums_aarch64 = a7700fa114994d709dd5237277bef63cb36c75dd059f80faa9d1cb3b4c6ee29f
+
+pkgname = bcloc-bin
