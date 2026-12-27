@@ -389,4 +389,10 @@ with tempfile.TemporaryDirectory() as tmp:
     assert report("--git", "HEAD")["SUM"]["code"] == 2
     run("--git", "invalid-ref", status=1)
 
+    assert report("--stdin-name=frag.inc", "-", stdin=b"/* C fragment */\nstatic int f(void) { return 1; }\n")["C"]["code"] == 1
+    assert report("--stdin-name=web.inc", "-", stdin=b"<?php\n$x = 1;\n")["PHP"]["code"] == 2
+    assert report("--stdin-name=vars.inc", "-", stdin=b"$x = 1;\n")["PHP"]["code"] == 1
+    assert report("--stdin-name=unit.inc", "-", stdin=b"x := 1;\n")["Pascal"]["code"] == 1
+    assert report("--stdin-name=recipe.inc", "-", stdin=b'SRC_URI = "file://a"\n')["BitBake"]["code"] == 1
+
 print("Input, language, archive, diff and Git checks passed")
