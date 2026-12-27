@@ -12,7 +12,7 @@
 
 </div>
 
-`bcloc` counts code, comments and blank lines by language as a single native executable, with no Blood or Perl runtime required. It supports [cloc 2.10](https://github.com/AlDanial/cloc) output via `--format cloc`, diffs across directories, Git revisions and archives, and syntax-aware scanning.
+`bcloc` counts code, comments and blank lines by language as a single native executable. It supports [cloc 2.10](https://github.com/AlDanial/cloc) output via `--format cloc`, diffs across directories, Git revisions and archives, and syntax-aware scanning.
 
 ```sh
 bcloc src scripts
