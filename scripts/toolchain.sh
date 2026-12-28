@@ -3,9 +3,9 @@
 set -euo pipefail
 host=$1
 case $host in
-  macos-arm64) digest=f211878a859e2c230a952092a10b07979783afc18d68ab321f4ea927c3e34355 ;;
-  linux-arm64) digest=d91624e00ac7560d213b17b6e0e44bd147710971a15a4fbd6985bf6efb506d7e ;;
-  linux-x86_64) digest=22bc7b4896607dfc0d69dab91db54416b94367b81646e77d12054f682866ec9a ;;
+  macos-arm64) digest=d480f13c805a11a829297fd5dcc9cb0cef71fbcbbacae87725dd3edaabdbe566 ;;
+  linux-arm64) digest=68a0dd09f4386ee8a39c4120857e015fc94afa1830ca98341bb7a0fb294b2249 ;;
+  linux-x86_64) digest=0c5e90877eda2a174500dbe02f37b35b0c5e771a7e60919b3eb42cb517fd7e84 ;;
   *) exit 1 ;;
 esac
 cd "$RUNNER_TEMP"
@@ -13,7 +13,7 @@ fetch() {
   curl --fail --location --retry 3 --silent --show-error "$1" -o "$2"
   echo "$3  $2" | shasum -a 256 -c -
 }
-fetch "https://github.com/anomalyco/blood/releases/download/v0.0.23/blood-0.0.23-$host.tar.gz" compiler.tgz "$digest"
+fetch "https://github.com/anomalyco/blood/releases/download/v0.0.25/blood-0.0.25-$host.tar.gz" compiler.tgz "$digest"
 mkdir compiler
 tar -xzf compiler.tgz -C compiler
 echo "$PWD/compiler" >> "$GITHUB_PATH"
