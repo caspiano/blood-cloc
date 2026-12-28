@@ -180,6 +180,19 @@ CI verifies `bcloc` on every build:
 | **Report formatting** | [337 byte-for-byte checks](tests/reports.py) across text, JSON, CSV, YAML, XML and Markdown with `--format cloc --hide-rate` |
 | **Correctness & proofs** | Fixtures from seven other counters, LineJudge annotations and [Blood proofs and property tests](CONTRIBUTING.md#proofs-and-property-tests) |
 
+## External programs
+
+`bcloc` runs these programs only for the inputs and options listed.
+
+| Program | Used for |
+| --- | --- |
+| `git` | Git scans and comparisons |
+| `svn` | `--vcs=svn`, or `--vcs=auto` in a Subversion checkout |
+| `xz`, `bzip2`, `gzip` | `.tar.xz`, `.tar.bz2` and `.tar.Z` archives |
+| `iconv` | `--encoding` and `--file-encoding` conversions that `bcloc` does not handle itself |
+| SLOCCount counters | `--use-sloccount` |
+| `sh` | Commands you pass to `--extract-with` or `--vcs` |
+
 ---
 
 [MIT License](LICENSE) · [Contributing & releasing](CONTRIBUTING.md)
