@@ -9,11 +9,13 @@
 [![Verified on Blood](https://awesome-blood.pages.dev/badges/caspiano/blood-cloc.svg)](https://awesome-blood.pages.dev/projects/caspiano/blood-cloc)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-[Install](#install) · [Usage](#usage) · [Examples](#examples) · [Benchmarks](#benchmarks) · [Compatibility](#compatibility) · [Releases](https://github.com/caspiano/blood-cloc/releases/latest)
+[Install](#install) · [Usage](#usage) · [Benchmarks](#benchmarks) · [Compatibility](#compatibility) · [Releases](https://github.com/caspiano/blood-cloc/releases/latest)
 
 </div>
 
 `bcloc` counts code, comments and blank lines by language as a single native executable. It supports [cloc 2.10](https://github.com/AlDanial/cloc) output via `--format cloc`, diffs across directories, Git revisions and archives, and syntax-aware scanning.
+
+It recognises nearly 400 languages and was at least 20 times faster than cloc in [our benchmarks](#benchmarks).
 
 ```sh
 bcloc src scripts
@@ -21,16 +23,16 @@ bcloc src scripts
 
 ```text
 Language      Files  Code  Comments  Blank  Lines
-Blood            42  7289        92    342   7723
+Blood            42  7308        92    343   7743
 Python            4   329        46     52    427
 Bourne Shell      5   192         6     14    212
 
-Total            51  7810       144    408   8362
+Total            51  7829       144    409   8382
 ```
 
 ## Install
 
-**Shell installer**
+**Shell installer** (installs to `~/.local/bin`)
 
 ```sh
 curl -fsSL https://github.com/caspiano/blood-cloc/releases/latest/download/install.sh | sh
@@ -42,15 +44,15 @@ curl -fsSL https://github.com/caspiano/blood-cloc/releases/latest/download/insta
 brew install caspiano/tap/bcloc
 ```
 
-**Arch Linux**
+**Linux packages**
 
-Download the `.pkg.tar.zst` for your CPU from [Releases](https://github.com/caspiano/blood-cloc/releases/latest) and verify it against `SHA256SUMS`.
+Download the package for your CPU from [Releases](https://github.com/caspiano/blood-cloc/releases/latest) and verify it against `SHA256SUMS`.
 
 ```sh
-sudo pacman -U ./bcloc-bin-*-$(uname -m).pkg.tar.zst
+sudo apt install ./bcloc_*_$(dpkg --print-architecture).deb    # Debian, Ubuntu
+sudo dnf install ./bcloc-*.$(uname -m).rpm                     # Fedora
+sudo pacman -U ./bcloc-bin-*-$(uname -m).pkg.tar.zst           # Arch
 ```
-
-**Prebuilt packages** (`.deb`, `.rpm`, `.pkg.tar.zst`, tarballs and `SHA256SUMS`) are published on **[GitHub Releases](https://github.com/caspiano/blood-cloc/releases/latest)**.
 
 | Platform | Architecture | Packages |
 | --- | --- | --- |
@@ -65,6 +67,8 @@ Run `bcloc` to scan the current directory, or pass files and directories to limi
 
 | Task | Command |
 | --- | --- |
+| Show counts for each file | `bcloc --by-file src` |
+| Count only some languages | `bcloc --include-lang=Python,C src` |
 | Count tracked files in the working tree | `bcloc --vcs=git` |
 | Compare two local revisions | `bcloc --git --diff HEAD~1 HEAD` |
 | Compare two archives | `bcloc --diff old.tar.gz new.zip` |
@@ -93,17 +97,16 @@ Choose a format with `--format` or use a shortcut.
 | Markdown | `md` | `--md` |
 | SQLite statements | `sql` | |
 
-Use `--format cloc --json` to keep cloc’s headings and metadata in JSON. Add `--hide-rate` to omit timings.
+Add `--out FILE` to save any report and `--hide-rate` to omit timings. For example, `bcloc --json --hide-rate scripts` prints this JSON, reformatted here for readability:
 
-### Save a report
-
-Use `--out FILE` with any format. This command saves SQLite statements to `counts.sql`.
-
-```sh
-bcloc --format sql --out counts.sql src
+```json
+{
+  "header": {"cloc_url": "bcloc", "cloc_version": "0.2.1", "n_files": 9, "n_lines": 639},
+  "Python": {"nFiles": 4, "blank": 52, "comment": 46, "code": 329},
+  "Bourne Shell": {"nFiles": 5, "blank": 14, "comment": 6, "code": 192},
+  "SUM": {"blank": 66, "comment": 52, "code": 521, "nFiles": 9}
+}
 ```
-
-The cloc shorthand is `bcloc --sql=counts.sql src`.
 
 ### Syntax-aware counting
 
@@ -115,61 +118,30 @@ bcloc --syntax-aware --json index.html
 
 For HTML, the `regions` field shows embedded JavaScript and CSS separately. The file total includes both.
 
-## Examples
+## Switching from cloc
 
-### Count lines per file
-
-```sh
-bcloc --by-file scripts/*.py
-```
-
-```text
-File                        Code  Comments  Blank  Lines
-scripts/extensions.py        131        12     23    166
-scripts/benchmark.py         120         3      9    132
-scripts/sonar_benchmark.py    44         1      8     53
-scripts/release.py            34        30     12     76
-
-Total                        329        46     52    427
-```
-
-### Export counts as JSON
-
-Use `--hide-rate` to omit timings. The JSON below is reformatted for readability.
+Add `--format cloc` to get cloc 2.10 report headings and fields. Combine it with `--json`, `--csv`, `--yaml`, `--xml` or `--md` for the other formats.
 
 ```sh
-bcloc --json --hide-rate scripts
+bcloc --format cloc --json --hide-rate src
 ```
 
-```json
-{
-  "header": {"cloc_url": "bcloc", "cloc_version": "0.2.0", "n_files": 9, "n_lines": 639},
-  "Python": {"nFiles": 4, "blank": 52, "comment": 46, "code": 329},
-  "Bourne Shell": {"nFiles": 5, "blank": 14, "comment": 6, "code": 192},
-  "SUM": {"blank": 66, "comment": 52, "code": 521, "nFiles": 9}
-}
-```
+By default, `bcloc` skips files matched by `.gitignore`. With `--format cloc` it counts them, as cloc does, so the two modes can give different totals.
 
 ## Benchmarks
 
-Median time over seven runs relative to [loc 0.5.0](https://github.com/cgag/loc) on the same input. **Lower is better.**
+Median time relative to [loc](https://github.com/cgag/loc) on the same input, over seven runs on an Apple M3 Pro. **Lower is better.**
 
-| Counter | 1,200 lines | 120,000 lines | 1,200,000 lines |
+| Counter | 1,200 lines<br>12 files | 120,000 lines<br>1,200 files | 1,200,000 lines<br>120 files |
 | --- | ---: | ---: | ---: |
 | **bcloc 0.2.0** | **0.87×** | **0.70×** | **0.62×** |
 | [loc 0.5.0](https://github.com/cgag/loc) | 1.00× | 1.00× | 1.00× |
-| [tokei 15.0.0](https://github.com/Aaronepower/tokei) | 1.27× | 0.95× | 0.97× |
-| [mezura 3.5.0](https://github.com/subamanis/mezura) | 2.42× | 1.58× | 1.41× |
+| [tokei 15.0.0](https://github.com/XAMPPRocky/tokei) | 1.27× | 0.95× | 0.97× |
 | [scc 4.1.0](https://github.com/boyter/scc) | 2.50× | 1.06× | 1.57× |
-| [gcloc 1.2.1](https://github.com/JoaoDanielRufino/gcloc) | 2.88× | 2.98× | 5.86× |
 | [gocloc 0.7.1](https://github.com/hhatto/gocloc) | 4.60× | 2.44× | 9.50× |
-| [SLOCCount 2.26](https://dwheeler.com/sloccount/) | 25.86× | 65.80× | 49.48× |
-| [Ohcount 4.0.0](https://github.com/blackducksoftware/ohcount) | 1.03× | 2.48× | 49.29× |
 | [cloc 2.10](https://github.com/AlDanial/cloc) | 20.77× | 14.51× | 183.31× |
-| [Unified Code Count 2018.07](https://github.com/cl0ne/Unified-Code-Counter) | 5.29× | 32.70× | 786.89× |
-| [sclc (trunk)](https://code.google.com/archive/p/sclc/) | 11.91× | 65.22× | 1656.54× |
 
-Inputs contain 12, 1,200 and 120 files respectively, split evenly across C, Python and JavaScript (SLOCCount skipped JavaScript). See [BENCHMARKS.md](BENCHMARKS.md) for raw timings, reproduction steps, a [31-run comparison with loc](BENCHMARKS.md#bcloc-and-loc), [worker counts](BENCHMARKS.md#worker-count) and a [SonarQube test](BENCHMARKS.md#sonarqube).
+The inputs are generated C, Python and JavaScript files. [BENCHMARKS.md](BENCHMARKS.md) has raw timings, six more counters, [worker counts](BENCHMARKS.md#worker-count) and steps to reproduce the results.
 
 ## Compatibility
 
