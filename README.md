@@ -7,6 +7,7 @@
 [![Release](https://img.shields.io/github/v/release/caspiano/blood-cloc)](https://github.com/caspiano/blood-cloc/releases/latest)
 [![CI](https://img.shields.io/github/actions/workflow/status/caspiano/blood-cloc/release.yml?branch=main&label=CI)](https://github.com/caspiano/blood-cloc/actions/workflows/release.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![BloodPkg](https://bloodpkg.org/badge/caspiano/blood-cloc.svg)](https://bloodpkg.org/pkg/caspiano/blood-cloc/)
 
 [Install](#install) · [Usage](#usage) · [Examples](#examples) · [Benchmarks](#benchmarks) · [Compatibility](#compatibility) · [Releases](https://github.com/caspiano/blood-cloc/releases/latest)
 
