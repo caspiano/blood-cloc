@@ -2,7 +2,7 @@
 
 ## Build and test
 
-Use Blood 0.0.23 with its matching standard library and Clang. The [CI setup](scripts/toolchain.sh) pins the compiler downloads for all three platforms. The [package lock](package.lock) pins Blood’s regular expression library.
+Use Blood 0.0.25 with its matching standard library and Clang. The [CI setup](scripts/toolchain.sh) pins the compiler downloads for all three platforms. The [package lock](package.lock) pins Blood’s regular expression library.
 
 Run these commands from the project root.
 
@@ -103,7 +103,7 @@ The [scanner examples](tests/correctness.py) mark each physical line as code, a 
 - UTF-16 output matches the standard library in both byte orders and decodes to the original text.
 - Summing modern and cloc tables preserves file and line counts.
 
-CI runs seeds 0 to 255 for each property in the VM. Blood 0.0.23 requires the VM for these generators. The deterministic tests run in the VM and in a native release build. The simulated clock test runs only in the native build.
+CI runs seeds 0 to 255 for each property in the VM. Blood 0.0.25 requires the VM for these generators. The deterministic tests run in the VM and in a native release build. The simulated clock test runs only in the native build.
 
 For an independent alignment check, the tests enumerate 961 pairs of sequences. Each sequence has up to four lines over two symbols. The tests compare the number of unchanged lines with the longest common subsequence found by exhaustive search.
 
@@ -152,7 +152,7 @@ The [GitHub Actions workflow](.github/workflows/release.yml) builds macOS ARM64,
 
 1. Enable Actions in the GitHub repository. Check access to the `macos-15`, `ubuntu-24.04` and `ubuntu-24.04-arm` runners.
 2. For automatic Homebrew updates, create a tap repository with a default branch. Set `HOMEBREW_TAP` to `OWNER/homebrew-tap` in the Actions variables. Add a write-enabled deploy key to that tap and store its private key in the `HOMEBREW_TAP_DEPLOY_KEY` Actions secret. Leave the variable unset to skip this step.
-3. Set the version in [src/bcloc.blood](src/bcloc.blood). Review the license and run the tests.
+3. Set the same version in [src/bcloc.blood](src/bcloc.blood) and [package.blood](package.blood). Review the license and run the tests.
 4. Inspect the `release` artifact. It contains three tarballs, two DEBs, two RPMs, two Arch packages, `install.sh`, `bcloc.rb` and `SHA256SUMS`.
 5. Tag the tested commit with its version, for example `git tag v0.1.0`. Push the tag with `git push origin v0.1.0`.
 
