@@ -2,7 +2,7 @@
 
 ## Build and test
 
-Use Blood 0.0.25 with its matching standard library and Clang. The [CI setup](scripts/toolchain.sh) pins the compiler downloads for all three platforms. The [package lock](package.lock) pins Blood’s regular expression library.
+Use Blood 0.0.26 with its matching standard library and Clang. The [CI setup](scripts/toolchain.sh) pins the compiler downloads for all three platforms. The [package lock](package.lock) pins Blood’s regular expression library.
 
 Run these commands from the project root.
 
@@ -103,7 +103,7 @@ The [scanner examples](tests/correctness.py) mark each physical line as code, a 
 - UTF-16 output matches the standard library in both byte orders and decodes to the original text.
 - Summing modern and cloc tables preserves file and line counts.
 
-CI runs seeds 0 to 255 for each property in the VM. Blood 0.0.25 requires the VM for these generators. The deterministic tests run in the VM and in a native release build. The simulated clock test runs only in the native build.
+CI runs seeds 0 to 255 for each property in the VM. Blood 0.0.26 requires the VM for these generators. The deterministic tests run in the VM and in a native release build. The simulated clock test runs only in the native build.
 
 For an independent alignment check, the tests enumerate 961 pairs of sequences. Each sequence has up to four lines over two symbols. The tests compare the number of unchanged lines with the longest common subsequence found by exhaustive search.
 
